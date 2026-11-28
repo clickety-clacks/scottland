@@ -7,13 +7,27 @@ series_file=$script_dir/../supported-series
 [[ -r $series_file ]] || series_file=/usr/lib/scottland/supported-series
 mapfile -t supported_series <"$series_file"
 version=$(omarchy-version 2>/dev/null || true)
-if [[ $version =~ ^([0-9]+)\.([0-9]+)\.[0-9]+(-[0-9]+)?$ ]]; then
+if [[ $version =~ ^([0-9]+)\.([0-9]+)\.[0-9]+(-?(alpha|beta|rc)[0-9]+)?(-[0-9]+)?$ ]]; then
   installed_series=${BASH_REMATCH[1]}.${BASH_REMATCH[2]}
 else
   installed_series=unknown
 fi
 
 message="Scottland cannot start with Omarchy ${version:-unknown}. Omarchy is running."
+
+notify() {
+  printf '%s\n' "$message" >&2
+  if command -v omarchy-notification-send >/dev/null &&
+     omarchy-notification-send -u critical -t 15000 'Scottland compatibility' "$message"; then
+    return
+  fi
+  if command -v notify-send >/dev/null && notify-send -u critical -t 15000 'Scottland compatibility' "$message"; then
+    return
+  fi
+  if command -v omarchy-osd >/dev/null; then
+    omarchy-osd -m "$message" -d 15000
+  fi
+}
 
 case ${1:---check} in
   --check)
@@ -23,19 +37,21 @@ case ${1:---check} in
     printf '%s\n' "$message" >&2
     exit 1 ;;
   --notify)
-    printf '%s\n' "$message" >&2
-    if command -v notify-send >/dev/null && notify-send -u critical -t 15000 'Scottland compatibility' "$message"; then
-      :
-    elif command -v omarchy-osd >/dev/null; then
-      omarchy-osd -m "$message" -d 15000 || true
-    fi ;;
-  --prepare-fallback)
-    hook_dir=${XDG_CONFIG_HOME:-$HOME/.config}/omarchy/hooks/post-boot.d
+    notify ;;
+  --notify-after-boot)
+    # Hyprland can run its post-boot hook before the shell claims this bus name.
+    gdbus wait --session --timeout 20 org.freedesktop.Notifications || true
+    notify ;;
+  --fallback)
+    hook_dir=$HOME/.config/omarchy/hooks/post-boot.d
     mkdir -p "$hook_dir"
     hook=$hook_dir/scottland-compatibility
-    # Omarchy runs this after Hyprland and its shell start. Remove it before
-    # showing the notice, so another Omarchy login does not repeat the message.
-    printf '#!/bin/bash\nrm -f -- %q\nexec %q --notify\n' "$hook" "$0" >"$hook.tmp"
-    mv -f "$hook.tmp" "$hook" ;;
-  *) printf 'usage: %s --check|--notify|--prepare-fallback\n' "$0" >&2; exit 2 ;;
+    # Stock Omarchy reads these hooks from HOME. Claim the hook before delivery.
+    printf '#!/bin/bash\nrm -- %q || exit 0\nexec %q --notify-after-boot\n' "$hook" "$0" >"$hook.tmp"
+    mv -f "$hook.tmp" "$hook"
+    if ! pkexec /usr/lib/scottland/scottland-session-helper fallback "${XDG_SESSION_ID:-}"; then
+      rm -f -- "$hook"
+      exit 1
+    fi ;;
+  *) printf 'usage: %s --check|--notify|--notify-after-boot|--fallback\n' "$0" >&2; exit 2 ;;
 esac
