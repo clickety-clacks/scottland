@@ -224,13 +224,11 @@ impl Backend for SystemBackend {
     }
 
     fn show_osd(&mut self, message: &str, icon: &str, duration_ms: u32) -> Result<(), String> {
-        let widget = scottland::dirs::hooks_dir().join("libexec/scottland-widget");
-        show_osd_at(&widget, message, icon, duration_ms)
+        show_osd(message, icon, duration_ms)
     }
 
     fn close_all(&mut self) -> Result<(), String> {
-        let ctl = scottland::dirs::hooks_dir().join("libexec/scottland-ctl");
-        close_all_at(&ctl)
+        close_all_windows()
     }
 
     fn sleep(&mut self, duration: Duration) {
@@ -271,16 +269,14 @@ impl Backend for SystemBackend {
     }
 
     fn spawn_shutdown_surface(&mut self) -> Result<(), String> {
-        let widget = scottland::dirs::hooks_dir().join("libexec/scottland-widget");
-        let ctl = scottland::dirs::hooks_dir().join("libexec/scottland-ctl");
         thread::Builder::new()
             .name("scottland-power-shutdown-display".to_string())
-            .spawn(move || {
-                if let Err(error) = show_osd_at(&widget, "Shutting down", "system-shutdown", 5_000)
+            .spawn(|| {
+                if let Err(error) = show_osd("Shutting down", "system-shutdown", 5_000)
                 {
                     eprintln!("display could not be shown: {error}");
                 }
-                if let Err(error) = close_all_at(&ctl) {
+                if let Err(error) = close_all_windows() {
                     eprintln!("windows could not be closed: {error}");
                 }
             })
@@ -366,8 +362,8 @@ fn command_success(status: std::process::ExitStatus, message: &str) -> Result<()
     }
 }
 
-fn show_osd_at(widget: &Path, message: &str, icon: &str, duration_ms: u32) -> Result<(), String> {
-    let status = Command::new(widget)
+fn show_osd(message: &str, icon: &str, duration_ms: u32) -> Result<(), String> {
+    let status = Command::new("scottland-widget")
         .args(["osd", "--message", message, "--icon", icon, "--duration"])
         .arg(duration_ms.to_string())
         .status()
@@ -375,12 +371,12 @@ fn show_osd_at(widget: &Path, message: &str, icon: &str, duration_ms: u32) -> Re
     command_success(status, "scottland-widget osd failed")
 }
 
-fn close_all_at(ctl: &Path) -> Result<(), String> {
-    let status = Command::new(ctl)
-        .arg("close-all")
+fn close_all_windows() -> Result<(), String> {
+    let status = Command::new("scottland-ctl")
+        .arg("window-close-all")
         .status()
-        .map_err(|error| format!("could not run scottland-ctl close-all: {error}"))?;
-    command_success(status, "scottland-ctl close-all failed")
+        .map_err(|error| format!("could not run scottland-ctl window-close-all: {error}"))?;
+    command_success(status, "scottland-ctl window-close-all failed")
 }
 
 fn shutdown_worker_command(executable: &Path, unit: &str) -> Command {
