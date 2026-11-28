@@ -1,9 +1,10 @@
+use async_io::Timer;
+use futures_lite::future::{block_on, race};
 use scottland::session::{self, Session};
 use std::env;
 use std::fs;
 use std::io;
 use std::path::PathBuf;
-use std::thread;
 use std::time::{Duration, Instant};
 use zbus::blocking::connection::Builder;
 use zbus::blocking::fdo::DBusProxy;
@@ -45,18 +46,49 @@ impl Player<'_> {
 
     fn confirm(&mut self, method: &str, status: &str) -> Result<(), String> {
         let deadline = Instant::now() + CONFIRMATION;
-        self.request(method)?;
-        while Instant::now() < deadline {
-            if self.read_status().is_ok() && self.status == status && Instant::now() <= deadline {
-                return Ok(());
+        let timeout = || {
+            format!(
+                "{} did not confirm {} within 2 seconds",
+                self.name,
+                status.to_ascii_lowercase()
+            )
+        };
+        let outcome = block_on(race(
+            async {
+                self.proxy.inner().call::<_, _, ()>(method, &()).await?;
+                loop {
+                    if let Ok(observed) = self
+                        .proxy
+                        .inner()
+                        .get_property::<String>("PlaybackStatus")
+                        .await
+                    {
+                        if observed == status {
+                            return Ok::<_, zbus::Error>(observed);
+                        }
+                    }
+                    Timer::after(POLL_INTERVAL).await;
+                }
+            },
+            async {
+                Timer::at(deadline).await;
+                Err(zbus::Error::from(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "playback confirmation deadline",
+                )))
+            },
+        ));
+        match outcome {
+            Ok(observed) if Instant::now() <= deadline => {
+                self.status = observed;
+                Ok(())
             }
-            thread::sleep(POLL_INTERVAL.min(deadline.saturating_duration_since(Instant::now())));
+            Err(zbus::Error::InputOutput(error)) if error.kind() == io::ErrorKind::TimedOut => {
+                Err(timeout())
+            }
+            Err(error) => Err(self.request_error(method, &error)),
+            Ok(_) => Err(timeout()),
         }
-        Err(format!(
-            "{} did not confirm {} within 2 seconds",
-            self.name,
-            status.to_ascii_lowercase()
-        ))
     }
 }
 
@@ -115,7 +147,7 @@ pub fn run(command: &str, direction: &str) -> Result<(), String> {
         .and_then(|address| address.to_str())
         .ok_or("the selected Scottland session has no D-Bus address")?;
     let connection = Builder::address(address)
-        .and_then(|builder| builder.method_timeout(Duration::from_millis(250)).build())
+        .and_then(|builder| builder.method_timeout(CONFIRMATION).build())
         .map_err(|error| format!("cannot connect to the session bus: {error}"))?;
     let mut players = players(&connection)?;
     let selected = selection.read()?;
@@ -229,6 +261,7 @@ fn transfer(
     for &index in playing {
         if let Err(error) = players[index].confirm("Pause", "Paused") {
             errors.push(error);
+            break;
         }
     }
     if let Err(error) = selection.select(&players[target].name) {
