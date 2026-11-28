@@ -60,8 +60,11 @@ package_scottland() {
   # xdg-desktop-portal-wlr: screen sharing and screenshots (scottland-portals.conf); gtk: the rest
   # wayland: scottland-output-power and scottland-output-heads (wayland-client)
   depends=('git' 'wayfire' 'cairo' 'inotify-tools' 'python' 'python-dbus' 'python-gobject' 'glib2' 'quickshell'
-           'wayland' 'xdg-desktop-portal' 'xdg-desktop-portal-wlr' 'xdg-desktop-portal-gtk')
-  optdepends=('geoclue: automatic location for Weather and Sunlight')
+           'wayland' 'xdg-desktop-portal' 'xdg-desktop-portal-wlr' 'xdg-desktop-portal-gtk'
+           'grim' 'ffmpeg' 'wl-clipboard' 'libnotify' 'zbar' 'tesseract-data-eng')
+  optdepends=('geoclue: automatic location for Weather and Sunlight'
+              'gpu-screen-recorder: screen recording on supported GPUs'
+              'rust: rebuild system tools from edited source')
   meson install -C build --destdir "$pkgdir"
   install -Dm644 "$_root/core/config/scottland.ini" "$pkgdir/usr/share/scottland/scottland.ini"
   install -dm755 "$pkgdir/usr/lib/scottland/window-names.d"
