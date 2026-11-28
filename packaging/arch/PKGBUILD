@@ -2,7 +2,7 @@
 pkgbase=scottland
 pkgname=(scottland scottland-sunlight scottland-omarchy)
 pkgver=0.4.11
-pkgrel=1
+pkgrel=2
 pkgdesc="Spatial desktop on Wayfire, after Scott Jenson's working-memory concept"
 arch=('x86_64' 'aarch64')
 license=('MIT')
