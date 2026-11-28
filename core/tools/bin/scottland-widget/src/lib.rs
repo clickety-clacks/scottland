@@ -6,7 +6,7 @@ use std::ffi::OsString;
 pub use portal::{FileChooserRequest, FileChooserResult, SystemFileChooser};
 pub use session_osd::{OsdRequest, SystemOsdPresenter};
 
-const USAGE: &str = "usage: scottland-widget <file-select [--title TITLE] [--multiple] [--directory] [--extensions \"EXT EXT...\"]|osd --message TEXT [--icon NAME] [--progress N] [--duration MS]>";
+const USAGE: &str = "usage: scottland-widget <file-select [--title TITLE] [--multiple] [--directory] [--extensions \"EXT EXT...\"]|emoji [--copy]|osd --message TEXT [--icon NAME] [--progress N] [--duration MS]>";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CommandOutput {
