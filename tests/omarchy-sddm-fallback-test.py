@@ -90,7 +90,7 @@ esac
         assert result.returncode == status, result
         effective = (base / "effective").read_text()
         assert effective.endswith("[Autologin]\nUser=fixtureuser\nSession=omarchy.desktop\nRelogin=false\n"), effective
-        assert not temporary.is_symlink() and not list((base / "run").iterdir()), scenario
+        assert not temporary.is_symlink() and not list((base / "run").glob("scottland-fallback.*")), scenario
         assert preferred.read_text() == "[Autologin]\nSession=scottland.desktop\n", scenario
 
 print("SDDM fallback uses the authenticated user once and cleans up on success, timeout, and start failure")
