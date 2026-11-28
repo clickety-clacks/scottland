@@ -47,7 +47,8 @@ clipboard-paste-test:
 	./build/clipboard-paste-test
 
 emoji-test:
-	python3 tests/emoji-test.py
+	$(CARGO) build --locked --manifest-path core/tools/Cargo.toml --target-dir build/cargo -p scottland-widget
+	SCOTTLAND_WIDGET_TEST_BIN=$(CURDIR)/build/cargo/debug/scottland-widget python3 tests/emoji-test.py
 
 # The user's session runs a snapshot of a commit, never this checkout: merging, testing or editing
 # here doesn't touch it until the next dev-install (and reload). Refuses uncommitted work, so what
