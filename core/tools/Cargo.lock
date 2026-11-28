@@ -585,6 +585,7 @@ version = "0.2.0"
 dependencies = [
  "scottland-lib",
  "serde_json",
+ "zbus",
 ]
 
 [[package]]
