@@ -17,11 +17,12 @@ message="Scottland cannot start with Omarchy ${version:-unknown}. Omarchy is run
 
 notify() {
   printf '%s\n' "$message" >&2
+  # Compatibility notices describe this attempt and should not be restored on login.
   if command -v omarchy-notification-send >/dev/null &&
-     omarchy-notification-send -u critical -t 15000 'Scottland compatibility' "$message"; then
+     omarchy-notification-send -u critical -t 15000 --transient 'Scottland compatibility' "$message"; then
     return
   fi
-  if command -v notify-send >/dev/null && notify-send -u critical -t 15000 'Scottland compatibility' "$message"; then
+  if command -v notify-send >/dev/null && notify-send -u critical -t 15000 -h boolean:transient:true 'Scottland compatibility' "$message"; then
     return
   fi
   if command -v omarchy-osd >/dev/null; then

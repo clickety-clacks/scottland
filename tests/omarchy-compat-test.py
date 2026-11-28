@@ -57,7 +57,7 @@ with tempfile.TemporaryDirectory(prefix="scottland-compat-") as scratch:
     notice = subprocess.run(["bash", str(hook)], env=env, text=True, capture_output=True, timeout=15)
     wait, notify = calls.read_text().splitlines()
     assert notice.returncode == 0 and wait == "wait wait --session --timeout 20 org.freedesktop.Notifications", notice
-    assert notify.startswith("notify -u critical") and "4.6.0rc1-2" in notify, notify
+    assert notify.startswith("notify -u critical") and "--transient" in notify and "4.6.0rc1-2" in notify, notify
     assert not hook.exists(), "fallback notice would repeat on every login"
 
     switch = ROOT / "omarchy/bin/scottland-switch"
