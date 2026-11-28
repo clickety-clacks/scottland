@@ -48,7 +48,7 @@ with tempfile.TemporaryDirectory(prefix="scottland-compat-") as scratch:
     result, invoked = run(launcher, "4.5.8-2")
     assert result.returncode == 0 and "wayfire " in invoked and "pkexec " not in invoked, (result, invoked)
 
-    result, invoked = run(launcher, "4.6.0-1")
+    result, invoked = run(launcher, "4.7.0-1")
     assert result.returncode == 0 and "switch hyprland close 42" in invoked and "wayfire " not in invoked, (result, invoked)
     hook = base / "config/omarchy/hooks/post-boot.d/scottland-compatibility"
     assert hook.exists(), "fallback notice was not queued for Omarchy post-boot"

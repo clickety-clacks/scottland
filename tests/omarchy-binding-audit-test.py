@@ -99,14 +99,20 @@ def semantic_scan_rows(rows):
 
 def expected_global_command(action):
     match = re.fullmatch(
-        r'''hl\.dsp\.global\(\s*["']omarchy:([a-z]+)\.([A-Za-z0-9_.-]+)["']\s*\)''', action)
+        r'''hl\.dsp\.global\(\s*["']omarchy:([A-Za-z]+)\.([A-Za-z0-9_.:-]+)["']\s*\)''', action)
     if not match:
         return None
     kind, target = match.groups()
-    if kind == "menu" and re.fullmatch(r"[A-Za-z0-9_-]+", target):
+    if kind == "menu" and re.fullmatch(r"[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*", target):
         return f"omarchy-menu toggle {shlex.quote(target)}"
     if kind == "panel" and re.fullmatch(r"[A-Za-z0-9_.-]+", target):
         return f"omarchy-shell shell toggle {shlex.quote(target)}"
+    if kind == "panelAt":
+        section, separator, index = target.partition(":")
+        if not separator:
+            section, index = "right", section
+        if section in {"left", "center", "right"} and re.fullmatch(r"[1-9][0-9]*", index):
+            return f"omarchy-shell -q shell togglePanelAt {section} {index}"
     if kind == "audio" and target in {"raise", "lower", "mute-toggle"}:
         return f"omarchy-audio-output-volume {target}"
     if kind == "brightness":
