@@ -63,8 +63,9 @@ impl Player<'_> {
                         .get_property::<String>("PlaybackStatus")
                         .await
                     {
-                        if observed == status {
-                            return Ok::<_, zbus::Error>(observed);
+                        self.status = observed;
+                        if self.status == status {
+                            return Ok::<_, zbus::Error>(());
                         }
                     }
                     Timer::after(POLL_INTERVAL).await;
@@ -79,10 +80,7 @@ impl Player<'_> {
             },
         ));
         match outcome {
-            Ok(observed) if Instant::now() <= deadline => {
-                self.status = observed;
-                Ok(())
-            }
+            Ok(()) if Instant::now() <= deadline => Ok(()),
             Err(zbus::Error::InputOutput(error)) if error.kind() == io::ErrorKind::TimedOut => {
                 Err(timeout())
             }
