@@ -290,6 +290,7 @@ jobs:
                 cat "$clipboard_log"
                 exit "$test_status"
               fi
+              python3 tests/omarchy-sddm-fallback-test.py
               mkdir -m 700 build/omarchy-compat-session-scratch
               SCOTTLAND_TEST_SCRATCH="$PWD/build/omarchy-compat-session-scratch" \
                 timeout --signal=TERM --kill-after=30s 2m \

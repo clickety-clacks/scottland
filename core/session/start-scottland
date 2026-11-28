@@ -22,9 +22,7 @@ main() {
   # Scottland services or Wayfire so an untested upgrade returns to Omarchy.
   compat="$SCOTTLAND_HOOKS/libexec/scottland-omarchy-compat"
   if [ -x "$compat" ] && ! "$compat" --check; then
-    "$compat" --prepare-fallback || exit 1
-    pkexec /usr/lib/scottland/scottland-session-helper switch hyprland close "${XDG_SESSION_ID:-}" || exit 1
-    exit 0
+    exec "$compat" --fallback
   fi
   if [ -d "$dev/plugins" ]; then
     export WAYFIRE_PLUGIN_PATH="$dev/plugins${WAYFIRE_PLUGIN_PATH:+:$WAYFIRE_PLUGIN_PATH}"
