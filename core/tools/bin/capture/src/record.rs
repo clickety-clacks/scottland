@@ -7,6 +7,7 @@ use crate::notify::{Notice, show, show_and_wait_for_click};
 use crate::overlay::PrivateDir;
 use crate::pick::{PickMode, pick};
 use crate::run::{last_line, wait_bounded};
+use crate::webcam;
 use scottland::session::Session;
 use std::fs;
 use std::io::{self, Write};
@@ -35,6 +36,7 @@ pub struct Options {
     pub microphone: bool,
     pub resolution: Option<String>,
     pub stop: bool,
+    pub webcam: bool,
 }
 
 /// Start a recording, or stop the running one.
@@ -53,6 +55,7 @@ struct Recording {
     /// The process's start time, so a later process given the same id is not taken for it.
     started: u64,
     file: PathBuf,
+    webcam_owner: Option<u32>,
 }
 
 impl Recording {
@@ -70,7 +73,10 @@ impl Recording {
         };
         match Self::parse(&text) {
             Some(recording) if recording.is_running() => Ok(Some(recording)),
-            _ => {
+            stale => {
+                if let Some(recording) = stale {
+                    recording.clear_webcam();
+                }
                 let _ = fs::remove_file(&state);
                 Ok(None)
             }
@@ -79,22 +85,41 @@ impl Recording {
 
     fn parse(text: &str) -> Option<Self> {
         let (process, file) = text.split_once('\n')?;
-        let (pid, started) = process.split_once(' ')?;
+        let mut fields = process.split(' ');
+        let pid = fields.next()?.parse().ok()?;
+        let started = fields.next()?.parse().ok()?;
+        let webcam_owner = match fields.next() {
+            Some(owner) => Some(owner.parse().ok()?),
+            None => None,
+        };
+        if fields.next().is_some() {
+            return None;
+        }
         let file = file.strip_suffix('\n').unwrap_or(file);
         if file.is_empty() {
             return None;
         }
         Some(Self {
-            pid: pid.parse().ok()?,
-            started: started.parse().ok()?,
+            pid,
+            started,
             file: PathBuf::from(file),
+            webcam_owner,
         })
     }
 
     fn save(&self) -> Result<(), String> {
         let state = Self::state_file()?;
         let partial = state.with_extension(format!("partial-{}", std::process::id()));
-        let text = format!("{} {}\n{}\n", self.pid, self.started, self.file.display());
+        let owner = self
+            .webcam_owner
+            .map(|owner| format!(" {owner}"))
+            .unwrap_or_default();
+        let text = format!(
+            "{} {}{owner}\n{}\n",
+            self.pid,
+            self.started,
+            self.file.display()
+        );
         fs::write(&partial, text)
             .and_then(|_| fs::rename(&partial, &state))
             .map_err(|error| {
@@ -109,6 +134,12 @@ impl Recording {
         }
     }
 
+    fn clear_webcam(&self) {
+        if let Some(owner) = self.webcam_owner {
+            webcam::clear(owner);
+        }
+    }
+
     fn is_running(&self) -> bool {
         process_start(self.pid) == Some(self.started)
     }
@@ -116,7 +147,7 @@ impl Recording {
 
 /// When process `pid` started, in clock ticks after boot; `None` when there is no such live
 /// process (gone, or a zombie that has finished).
-fn process_start(pid: i32) -> Option<u64> {
+pub(crate) fn process_start(pid: i32) -> Option<u64> {
     let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
     parse_stat(&stat)
 }
@@ -230,6 +261,11 @@ fn start(session: &Session, options: &Options) -> Result<(), String> {
             Ok(())
         });
     }
+    let mut overlay = if options.webcam {
+        webcam::Overlay::open(session, &desktop, rect)?
+    } else {
+        None
+    };
     let mut child = command
         .spawn()
         .map_err(|error| format!("cannot run gpu-screen-recorder: {error}"))?;
@@ -243,13 +279,23 @@ fn start(session: &Session, options: &Options) -> Result<(), String> {
             let Some(started) = process_start(pid) else {
                 break format!("the recording did not start: {}", recorder_said(&log));
             };
+            if let Some(camera) = &mut overlay {
+                if let Err(error) = camera.attach(pid, started) {
+                    eprintln!("webcam: {error}; continuing with the screen only");
+                    overlay = None;
+                }
+            }
             let recording = Recording {
                 pid,
                 started,
                 file: file.clone(),
+                webcam_owner: overlay.as_ref().map(|_| std::process::id()),
             };
             if let Err(error) = recording.save() {
                 break error;
+            }
+            if let Some(camera) = overlay {
+                camera.handoff();
             }
             return Ok(());
         }
@@ -266,6 +312,13 @@ fn start(session: &Session, options: &Options) -> Result<(), String> {
     let _ = child.wait();
     let _ = fs::remove_file(&file);
     Err(failure)
+}
+
+pub fn resize_webcam(action: &webcam::Resize) -> Result<(), String> {
+    let owner = Recording::find()?
+        .and_then(|recording| recording.webcam_owner)
+        .ok_or("the recording has no active webcam overlay")?;
+    webcam::resize(owner, action)
 }
 
 fn recorder_said(log: &Path) -> String {
@@ -290,6 +343,7 @@ fn stop(session: &Session, recording: Recording) -> Result<(), String> {
         unsafe {
             libc::kill(recording.pid, libc::SIGKILL);
         }
+        recording.clear_webcam();
         Recording::forget();
         show(
             session,
@@ -297,6 +351,7 @@ fn stop(session: &Session, recording: Recording) -> Result<(), String> {
         );
         return Err("the recording had to be forced to stop; the video may be damaged".to_string());
     }
+    recording.clear_webcam();
     Recording::forget();
     let file = recording.file;
     if let Err(why) = finish(session, &file) {
@@ -458,6 +513,7 @@ mod tests {
             pid: 4242,
             started: 987654,
             file: PathBuf::from("/home/u/Videos/screenrecording-2026-10-07_14-22-05.mp4"),
+            webcam_owner: None,
         };
         let text = format!(
             "{} {}\n{}\n",
@@ -491,6 +547,7 @@ mod tests {
             pid,
             started,
             file: PathBuf::from("/x.mp4"),
+            webcam_owner: None,
         };
         assert!(recording.is_running());
         recording.started += 1;
