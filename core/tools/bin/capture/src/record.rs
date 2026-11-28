@@ -55,7 +55,6 @@ struct Recording {
     /// The process's start time, so a later process given the same id is not taken for it.
     started: u64,
     file: PathBuf,
-    webcam_owner: Option<u32>,
 }
 
 impl Recording {
@@ -85,16 +84,9 @@ impl Recording {
 
     fn parse(text: &str) -> Option<Self> {
         let (process, file) = text.split_once('\n')?;
-        let mut fields = process.split(' ');
-        let pid = fields.next()?.parse().ok()?;
-        let started = fields.next()?.parse().ok()?;
-        let webcam_owner = match fields.next() {
-            Some(owner) => Some(owner.parse().ok()?),
-            None => None,
-        };
-        if fields.next().is_some() {
-            return None;
-        }
+        let (pid, started) = process.split_once(' ')?;
+        let pid = pid.parse().ok()?;
+        let started = started.parse().ok()?;
         let file = file.strip_suffix('\n').unwrap_or(file);
         if file.is_empty() {
             return None;
@@ -103,23 +95,14 @@ impl Recording {
             pid,
             started,
             file: PathBuf::from(file),
-            webcam_owner,
         })
     }
 
     fn save(&self) -> Result<(), String> {
         let state = Self::state_file()?;
         let partial = state.with_extension(format!("partial-{}", std::process::id()));
-        let owner = self
-            .webcam_owner
-            .map(|owner| format!(" {owner}"))
-            .unwrap_or_default();
-        let text = format!(
-            "{} {}{owner}\n{}\n",
-            self.pid,
-            self.started,
-            self.file.display()
-        );
+        // Keep the original format readable by a rolled-back capture binary.
+        let text = format!("{} {}\n{}\n", self.pid, self.started, self.file.display());
         fs::write(&partial, text)
             .and_then(|_| fs::rename(&partial, &state))
             .map_err(|error| {
@@ -134,9 +117,33 @@ impl Recording {
         }
     }
 
+    fn webcam_state_path(&self) -> Result<PathBuf, String> {
+        Ok(private_parent()?.join("capture-webcam-owner"))
+    }
+
+    fn remember_webcam(&self, owner: u32) -> Result<(), String> {
+        let state = self.webcam_state_path()?;
+        let pending = state.with_extension(format!("partial-{owner}"));
+        fs::write(&pending, format!("{} {} {owner}", self.pid, self.started))
+            .and_then(|_| fs::rename(&pending, &state))
+            .map_err(|error| {
+                let _ = fs::remove_file(&pending);
+                format!("cannot remember webcam overlay: {error}")
+            })
+    }
+
+    fn webcam_owner(&self) -> Option<u32> {
+        let state = fs::read_to_string(self.webcam_state_path().ok()?).ok()?;
+        let identity = format!("{} {} ", self.pid, self.started);
+        state.strip_prefix(&identity)?.parse().ok()
+    }
+
     fn clear_webcam(&self) {
-        if let Some(owner) = self.webcam_owner {
+        if let Some(owner) = self.webcam_owner() {
             webcam::clear(owner);
+            if let Ok(state) = self.webcam_state_path() {
+                let _ = fs::remove_file(state);
+            }
         }
     }
 
@@ -289,13 +296,17 @@ fn start(session: &Session, options: &Options) -> Result<(), String> {
                 pid,
                 started,
                 file: file.clone(),
-                webcam_owner: overlay.as_ref().map(|_| std::process::id()),
             };
             if let Err(error) = recording.save() {
                 break error;
             }
             if let Some(camera) = overlay {
-                camera.handoff();
+                match recording.remember_webcam(std::process::id()) {
+                    Ok(()) => camera.handoff(),
+                    Err(error) => {
+                        eprintln!("webcam: {error}; continuing with the screen only");
+                    }
+                }
             }
             return Ok(());
         }
@@ -316,7 +327,7 @@ fn start(session: &Session, options: &Options) -> Result<(), String> {
 
 pub fn resize_webcam(action: &webcam::Resize) -> Result<(), String> {
     let owner = Recording::find()?
-        .and_then(|recording| recording.webcam_owner)
+        .and_then(|recording| recording.webcam_owner())
         .ok_or("the recording has no active webcam overlay")?;
     webcam::resize(owner, action)
 }
@@ -513,7 +524,6 @@ mod tests {
             pid: 4242,
             started: 987654,
             file: PathBuf::from("/home/u/Videos/screenrecording-2026-10-07_14-22-05.mp4"),
-            webcam_owner: None,
         };
         let text = format!(
             "{} {}\n{}\n",
@@ -547,7 +557,6 @@ mod tests {
             pid,
             started,
             file: PathBuf::from("/x.mp4"),
-            webcam_owner: None,
         };
         assert!(recording.is_running());
         recording.started += 1;
