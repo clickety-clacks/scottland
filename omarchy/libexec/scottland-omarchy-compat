@@ -39,20 +39,13 @@ case ${1:---check} in
     exit 1 ;;
   --notify)
     notify ;;
-  --notify-after-boot)
-    # Hyprland can run its post-boot hook before the shell claims this bus name.
+  --notify-in-session)
+    # The helper schedules this only after SDDM opens the fallback PAM session.
     gdbus wait --session --timeout 20 org.freedesktop.Notifications || true
+    # If that session already ended, a later login must not get its notice.
+    [[ $(loginctl show-session "${2:?}" -p Service --value 2>/dev/null) == sddm-autologin ]] || exit 0
     notify ;;
   --fallback)
-    hook_dir=$HOME/.config/omarchy/hooks/post-boot.d
-    mkdir -p "$hook_dir"
-    hook=$hook_dir/scottland-compatibility
-    # Stock Omarchy reads these hooks from HOME. Claim the hook before delivery.
-    printf '#!/bin/bash\nrm -- %q || exit 0\nexec %q --notify-after-boot\n' "$hook" "$0" >"$hook.tmp"
-    mv -f "$hook.tmp" "$hook"
-    if ! pkexec /usr/lib/scottland/scottland-session-helper fallback "${XDG_SESSION_ID:-}"; then
-      rm -f -- "$hook"
-      exit 1
-    fi ;;
-  *) printf 'usage: %s --check|--notify|--notify-after-boot|--fallback\n' "$0" >&2; exit 2 ;;
+    exec pkexec /usr/lib/scottland/scottland-session-helper fallback "${XDG_SESSION_ID:-}" ;;
+  *) printf 'usage: %s --check|--notify|--notify-in-session <id>|--fallback\n' "$0" >&2; exit 2 ;;
 esac

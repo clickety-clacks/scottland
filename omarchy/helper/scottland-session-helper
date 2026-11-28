@@ -27,6 +27,14 @@ stop_user_session_targets() {
   done
 }
 
+cleanup_fallback() {
+  rm -f -- "$fallback_conf" "$runtime/login.conf"
+  rmdir -- "$runtime"
+  if ((recover_sddm)); then
+    echo "Scottland: restoring SDDM with its normal configuration" >&2
+    systemctl restart sddm
+  fi
+}
 
 # The temporary config must be live when SDDM reads its first display's login
 # settings. Keep its contents under /run so a reboot cannot reuse them.
@@ -37,24 +45,26 @@ fallback_relogin() {
     session=omarchy.desktop
   fi
   runtime=$(mktemp -d /run/scottland-fallback.XXXXXX)
-  trap 'rm -f -- "$fallback_conf" "$runtime/login.conf"; rmdir -- "$runtime"' EXIT
+  recover_sddm=0
+  trap cleanup_fallback EXIT
   trap 'exit 1' INT TERM
   printf '[Autologin]\nUser=%s\nSession=%s\nRelogin=false\n' "$user_name" "$session" >"$runtime/login.conf"
 
   stop_user_session_targets
+  recover_sddm=1
   systemctl stop sddm
   stop_user_session_targets
-  if ! ln -sfn "$runtime/login.conf" "$fallback_conf"; then
-    systemctl start sddm
-    return 1
-  fi
+  ln -sfn "$runtime/login.conf" "$fallback_conf"
   systemctl start sddm
 
   # The autologin PAM session confirms SDDM has consumed the configuration.
   for _ in {1..80}; do
     for sid in $(loginctl list-sessions --no-legend | awk -v u="$user_name" '$3 == u && $4 == "seat0" {print $1}'); do
       if [[ $(loginctl show-session "$sid" -p Service --value 2>/dev/null) == sddm-autologin ]]; then
-        return 0
+        recover_sddm=0
+        systemd-run --user --machine="$user_name@.host" --collect --quiet \
+          /usr/lib/scottland/libexec/scottland-omarchy-compat --notify-in-session "$sid"
+        return
       fi
     done
     sleep 0.25

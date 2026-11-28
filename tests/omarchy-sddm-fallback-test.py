@@ -34,6 +34,9 @@ case "$*" in
     for file in /etc/sddm.conf.d/*.conf; do cat "$file"; done >"$FIXTURE/effective"
     touch "$FIXTURE/started"
     test "${SCENARIO}" != start-failed ;;
+  "restart sddm")
+    test ! -L /etc/sddm.conf.d/zzzz-scottland-once.conf
+    touch "$FIXTURE/recovered" ;;
   *is-active*) exit 1 ;;
 esac
 """)
@@ -85,12 +88,17 @@ esac
         assert result.returncode == 2 and not calls.exists(), result
 
     for scenario, status in (("success", 0), ("timeout", 1), ("start-failed", 1)):
-        (base / "started").unlink(missing_ok=True)
+        for state in ("started", "recovered", "calls"):
+            (base / state).unlink(missing_ok=True)
         result = run("fallback-relogin", "fixtureuser", SCENARIO=scenario)
         assert result.returncode == status, result
         effective = (base / "effective").read_text()
         assert effective.endswith("[Autologin]\nUser=fixtureuser\nSession=omarchy.desktop\nRelogin=false\n"), effective
         assert not temporary.is_symlink() and not list((base / "run").glob("scottland-fallback.*")), scenario
+        assert (base / "recovered").exists() == (scenario != "success"), scenario
+        assert calls.exists() == (scenario == "success"), scenario
+        if calls.exists():
+            assert calls.read_text().endswith("scottland-omarchy-compat --notify-in-session 8\n")
         assert preferred.read_text() == "[Autologin]\nSession=scottland.desktop\n", scenario
 
-print("SDDM fallback uses the authenticated user once and cleans up on success, timeout, and start failure")
+print("SDDM fallback uses the authenticated user once and recovers on timeout and failed start, and schedules a notice only after PAM success")
