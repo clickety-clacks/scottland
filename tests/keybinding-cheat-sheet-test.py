@@ -88,6 +88,12 @@ class ShortcutSheetBehavior(unittest.TestCase):
             "print(selection)\n"
         )
         self.picker.chmod(0o755)
+        widget = Path(os.environ.get(
+            "SCOTTLAND_WIDGET_TEST_BIN",
+            COMMAND.parents[2] / "build/tools/bin/scottland-widget",
+        )).resolve()
+        self.assertTrue(widget.is_file(), "build the Rust tools before running this test")
+        (self.root / "scottland-widget").symlink_to(widget)
 
     def tearDown(self):
         self.tmp.cleanup()
