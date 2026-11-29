@@ -2,6 +2,7 @@
 """Exercise the split PKGBUILD functions and verify file/optdepend ownership."""
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 
@@ -19,12 +20,10 @@ with tempfile.TemporaryDirectory(prefix="solar-package-") as temp:
     srcdir = scratch/"src"
     (srcdir/"tools/bin").mkdir(parents=True)
     resolver = srcdir/"tools/lib/agent_window_resolver"
-    resolver.mkdir(mode=0o700, parents=True)
-    for source in (ROOT/"core/tools/vendor/agent_window_resolver").iterdir():
-        if source.suffix in {".py", ".json"}:
-            staged = resolver/source.name
-            staged.write_bytes(source.read_bytes())
-            staged.chmod(0o600)
+    vendor = ROOT/"core/tools/vendor/agent_window_resolver"
+    shutil.copytree(vendor, resolver)
+    for path in [resolver, *resolver.rglob("*")]:
+        path.chmod(0o700 if path.is_dir() else 0o600)
     (srcdir/"cargo/release").mkdir(parents=True)
     for relative in ("tools/bin/scottland", "cargo/release/attentiond"):
         artifact = srcdir/relative
@@ -58,10 +57,16 @@ printf 'SUNLIGHT_OPTS=%s\n' "${optdepends[*]}"
     core = pkgroot/"core/usr/lib/scottland"
     installed_resolver = core/"tools/lib/agent_window_resolver"
     assert installed_resolver.stat().st_mode & 0o777 == 0o755
-    assert {p.name for p in installed_resolver.iterdir()} == {p.name for p in resolver.iterdir()}
-    for installed in installed_resolver.iterdir():
-        assert installed.stat().st_mode & 0o777 == 0o644, installed
-        assert installed.read_bytes() == (resolver/installed.name).read_bytes(), installed
+    expected = {p.relative_to(vendor) for p in vendor.rglob("*")}
+    assert {p.relative_to(installed_resolver) for p in installed_resolver.rglob("*")} == expected
+    for relative in expected:
+        installed = installed_resolver/relative
+        if (vendor/relative).is_dir():
+            assert installed.is_dir()
+            assert installed.stat().st_mode & 0o777 == 0o755, installed
+        else:
+            assert installed.stat().st_mode & 0o777 == 0o644, installed
+            assert installed.read_bytes() == (vendor/relative).read_bytes(), installed
     sunlight = pkgroot/"sunlight/usr/lib/scottland"
     assert not (core/"autostart.d/07-solar-theme").exists()
     assert not (core/"libexec/scottland-solar-theme").exists()

@@ -133,8 +133,10 @@ package_scottland() {
   install -dm755 "$pkgdir/usr/lib/scottland/tools/lib"
   # Install public resolver data independently of the checkout umask.
   install -dm755 "$pkgdir/usr/lib/scottland/tools/lib/agent_window_resolver"
-  install -m644 "$srcdir"/tools/lib/agent_window_resolver/{*.py,VENDORED.json} \
+  cp -a --no-preserve=ownership "$srcdir/tools/lib/agent_window_resolver/." \
     "$pkgdir/usr/lib/scottland/tools/lib/agent_window_resolver/"
+  find "$pkgdir/usr/lib/scottland/tools/lib/agent_window_resolver" -type d -exec chmod 0755 {} +
+  find "$pkgdir/usr/lib/scottland/tools/lib/agent_window_resolver" -type f -exec chmod 0644 {} +
   install -Dm755 "$_root/core/session/scottland-reload" "$pkgdir/usr/lib/scottland/libexec/scottland-reload"
   ln -s /usr/lib/scottland/libexec/scottland-reload "$pkgdir/usr/bin/scottland-reload"
   install -dm755 "$pkgdir/usr/share/scottland/settings"
