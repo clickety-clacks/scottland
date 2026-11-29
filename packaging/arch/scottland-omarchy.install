@@ -3,6 +3,16 @@ post_install() {
   echo "   and replace xdg-desktop-portal-wlr with Gooarchy's build, which screen sharing in Scottland needs."
 }
 
+post_upgrade() {
+  # Repair directories from prereleases that shipped the theme tree at 0700.
+  local themes=/usr/share/scottland-omarchy/themes directory
+  for directory in "$themes" "$themes"/watercolor-dream-{dark,light}{,/backgrounds}; do
+    if [ -d "$directory" ] && [ ! -L "$directory" ] && [ "$(stat -c '%a' "$directory")" = 700 ]; then
+      chmod 0755 "$directory" || return
+    fi
+  done
+}
+
 post_remove() {
   # Stop autologin from pointing at a session that no longer exists.
   rm -f /etc/sddm.conf.d/zz-scottland.conf

@@ -32,6 +32,12 @@ class ThemePackageTests(unittest.TestCase):
                     "CASE_ROOT": str(self.root)}
 
     def package(self, foreign_owner=False, fault=False, mask="022"):
+        themes = self.source / "omarchy/themes"
+        if mask == "077":
+            # Model a checkout created under the release wrapper's umask.
+            for path in [themes, *themes.rglob("*")]:
+                if not path.is_symlink():
+                    path.chmod(0o700 if path.is_dir() else 0o600)
         self.env.update(FOREIGN_OWNER=str(int(foreign_owner)), COPY_FAULT=str(int(fault)),
                         PACKAGE_UMASK=mask)
         if fault:
@@ -79,8 +85,8 @@ tar --format=pax -cf "$CASE_ROOT/payload.tar" -C "$pkgdir" .
             # Check all packaged entries' numeric owners, not just theme files.
             for name, member in members.items():
                 self.assertEqual((member.uid, member.gid), (0, 0), name)
-            themes = self.source / "omarchy/themes"
             theme_prefix = "usr/share/scottland-omarchy/themes/"
+            self.assertEqual(members[theme_prefix.rstrip("/")].mode, 0o755)
             expected = {str(p.relative_to(themes)) for p in themes.rglob("*")}
             actual = {p.removeprefix(theme_prefix) for p in members
                       if p.startswith(theme_prefix)}
@@ -88,14 +94,15 @@ tar --format=pax -cf "$CASE_ROOT/payload.tar" -C "$pkgdir" .
             for path in themes.rglob("*"):
                 name = theme_prefix + str(path.relative_to(themes))
                 member = members[name]
-                self.assertEqual(member.mode, path.lstat().st_mode & 0o7777, name)
                 if path.is_symlink():
                     self.assertTrue(member.issym(), name)
                     self.assertEqual(member.linkname, os.readlink(path), name)
                 elif path.is_dir():
                     self.assertTrue(member.isdir(), name)
+                    self.assertEqual(member.mode, 0o755, name)
                 else:
                     self.assertTrue(member.isfile(), name)
+                    self.assertEqual(member.mode, 0o644, name)
                     self.assertEqual(hashlib.sha256(payload.extractfile(member).read()).digest(),
                                      hashlib.sha256(path.read_bytes()).digest(), name)
 
