@@ -704,6 +704,7 @@ dependencies = [
  "futures-lite",
  "scottland-lib",
  "serde_json",
+ "tempfile",
  "zbus",
 ]
 

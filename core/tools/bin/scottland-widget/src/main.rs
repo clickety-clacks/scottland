@@ -1,6 +1,7 @@
 mod emoji;
 mod keybinding_labels;
 mod keybindings;
+mod list_picker;
 
 use std::env;
 use std::io::{self, Write};
@@ -13,6 +14,7 @@ fn main() -> ExitCode {
     match args.peek().and_then(|arg| arg.to_str()) {
         Some("emoji") => return ExitCode::from(emoji::run(args.skip(1))),
         Some("keybindings") => return ExitCode::from(keybindings::run(args.skip(1))),
+        Some("select-list") => return ExitCode::from(list_picker::run(args.skip(1))),
         _ => {}
     }
     let output = run(args, &mut SystemBackend::default());

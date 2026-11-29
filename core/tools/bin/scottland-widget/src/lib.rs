@@ -4,9 +4,9 @@ mod session_osd;
 use std::ffi::OsString;
 
 pub use portal::{FileChooserRequest, FileChooserResult, SystemFileChooser};
-pub use session_osd::{OsdRequest, SystemOsdPresenter};
+pub use session_osd::{OsdRequest, SystemOsdPresenter, focused_output_for};
 
-const USAGE: &str = "usage: scottland-widget <file-select [--title TITLE] [--multiple] [--directory] [--extensions \"EXT EXT...\"]|emoji [--copy]|keybindings [--print]|osd --message TEXT [--icon NAME] [--progress N] [--duration MS]>";
+const USAGE: &str = "usage: scottland-widget <file-select [--title TITLE] [--multiple] [--directory] [--extensions \"EXT EXT...\"]|emoji [--copy]|keybindings [--print]|select-list [--show-empty] [--prompt TEXT]|osd --message TEXT [--icon NAME] [--progress N] [--duration MS]>";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CommandOutput {

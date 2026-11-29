@@ -113,7 +113,6 @@ link-dev:
 	ln -sfn $(CURDIR)/core/agents $(DEV)/agents
 	ln -sfn $(CURDIR)/core/widgets $(DEV)/widgets
 	ln -sfn $(CURDIR)/core/window-names.d $(DEV)/window-names.d
-	ln -sfn $(CURDIR)/core/list-picker $(DEV)/list-picker
 	ln -sfn $(CURDIR)/core/emoji $(DEV)/emoji
 	mkdir -p $(DEV)/apps
 	ln -sfn $(CURDIR)/core/apps/weather $(DEV)/apps/weather
@@ -157,7 +156,6 @@ hooks:
 	ln -sfn $(CURDIR)/core/agents $(HOOKS_DIR)/agents
 	ln -sfn $(CURDIR)/core/widgets $(HOOKS_DIR)/widgets
 	ln -sfn $(CURDIR)/core/window-names.d $(HOOKS_DIR)/window-names.d
-	ln -sfn $(CURDIR)/core/list-picker $(HOOKS_DIR)/list-picker
 	ln -sfn $(CURDIR)/core/emoji $(HOOKS_DIR)/emoji
 	mkdir -p $(HOOKS_DIR)/apps
 	ln -sfn $(CURDIR)/core/apps/weather $(HOOKS_DIR)/apps/weather
