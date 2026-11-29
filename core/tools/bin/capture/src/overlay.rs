@@ -30,8 +30,12 @@ pub struct PrivateDir(PathBuf);
 
 impl PrivateDir {
     pub fn create() -> Result<Self, String> {
+        Self::create_named("capture")
+    }
+
+    pub fn create_named(prefix: &str) -> Result<Self, String> {
         let parent = crate::folders::private_parent()?;
-        let path = parent.join(format!("capture-{}", std::process::id()));
+        let path = parent.join(format!("{prefix}-{}", std::process::id()));
         // A folder left by an earlier command with the same process id is stale.
         let _ = fs::remove_dir_all(&path);
         fs::DirBuilder::new()
@@ -44,11 +48,17 @@ impl PrivateDir {
     pub fn path(&self) -> &Path {
         &self.0
     }
+
+    pub fn keep(mut self) {
+        self.0.clear();
+    }
 }
 
 impl Drop for PrivateDir {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
+        if !self.0.as_os_str().is_empty() {
+            let _ = fs::remove_dir_all(&self.0);
+        }
     }
 }
 

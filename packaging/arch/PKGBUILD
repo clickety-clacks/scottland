@@ -66,6 +66,7 @@ package_scottland() {
               'gpu-screen-recorder: screen recording on supported GPUs'
               'rust: rebuild system tools from edited source')
   meson install -C build --destdir "$pkgdir"
+  optdepends+=('qt6-multimedia: webcam overlay in screen recordings')
   install -Dm644 "$_root/core/config/scottland.ini" "$pkgdir/usr/share/scottland/scottland.ini"
   install -dm755 "$pkgdir/usr/lib/scottland/window-names.d"
   install -m644 "$_root"/core/window-names.d/*.toml "$pkgdir/usr/lib/scottland/window-names.d/"

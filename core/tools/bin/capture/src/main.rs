@@ -9,6 +9,7 @@ mod record;
 mod run;
 mod scan;
 mod screenshot;
+mod webcam;
 
 use pick::PickMode;
 use scottland::session;
@@ -24,10 +25,12 @@ Commands:
       pick a rectangle and print it as X,Y WxH
   screenshot [smart|region|windows|fullscreen] [copy|save]
       pick and save the image as a PNG, put it on the clipboard, or both
-  record [--fullscreen] [--desktop-audio] [--microphone] [--resolution WxH]
+  record [--fullscreen] [--desktop-audio] [--microphone] [--resolution WxH] [--webcam]
       pick and start recording the screen, or stop the running recording
   record --stop
       stop the running recording
+  webcam smaller|larger|reset
+      resize the live camera overlay during a recording
   qr
       pick a region and copy the QR codes in it
   text
@@ -49,6 +52,7 @@ enum Command {
     Region(PickMode),
     Screenshot(PickMode, screenshot::Output),
     Record(record::Options),
+    Webcam(webcam::Resize),
     Qr,
     Text,
 }
@@ -91,6 +95,7 @@ fn run() -> Result<(), String> {
         }
         Command::Screenshot(mode, output) => screenshot::run(&selected, mode, output),
         Command::Record(options) => record::run(&selected, &options),
+        Command::Webcam(action) => record::resize_webcam(&action),
         Command::Qr => scan::qr(&selected),
         Command::Text => scan::text(&selected),
         Command::Help | Command::Version => unreachable!("handled above"),
@@ -141,6 +146,12 @@ fn parse_args(
             Command::Screenshot(mode, output)
         }
         "record" => Command::Record(record_options(rest)?),
+        "webcam" => match rest {
+            [action] if action == "smaller" => Command::Webcam(webcam::Resize::Smaller),
+            [action] if action == "larger" => Command::Webcam(webcam::Resize::Larger),
+            [action] if action == "reset" => Command::Webcam(webcam::Resize::Reset),
+            _ => return Err("usage: scottland-capture webcam smaller|larger|reset".into()),
+        },
         "qr" => {
             no_more(rest)?;
             Command::Qr
@@ -180,6 +191,7 @@ fn record_options(words: &[String]) -> Result<record::Options, String> {
             "--desktop-audio" => options.desktop_audio = true,
             "--microphone" => options.microphone = true,
             "--stop" => options.stop = true,
+            "--webcam" => options.webcam = true,
             "--resolution" => {
                 let size = words.next().ok_or("--resolution needs WxH")?;
                 if !is_size(size) {
@@ -196,6 +208,7 @@ fn record_options(words: &[String]) -> Result<record::Options, String> {
         && (options.fullscreen
             || options.desktop_audio
             || options.microphone
+            || options.webcam
             || options.resolution.is_some())
     {
         return Err("record --stop takes no other options".to_string());
@@ -256,6 +269,7 @@ mod tests {
                 fullscreen: true,
                 desktop_audio: true,
                 microphone: true,
+                webcam: false,
                 resolution: Some("1920x1080".into()),
                 stop: false,
             })
@@ -271,7 +285,18 @@ mod tests {
         assert!(parse("record --resolution 0x10").is_err());
         assert!(parse("record --resolution").is_err());
         assert!(parse("record --stop --microphone").is_err());
-        assert!(parse("record --webcam").is_err());
+        assert_eq!(
+            command("record --webcam"),
+            Command::Record(record::Options {
+                webcam: true,
+                ..Default::default()
+            })
+        );
+        assert!(parse("record --stop --webcam").is_err());
+        assert_eq!(
+            command("webcam larger"),
+            Command::Webcam(webcam::Resize::Larger)
+        );
     }
 
     #[test]
