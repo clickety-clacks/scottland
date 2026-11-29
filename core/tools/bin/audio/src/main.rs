@@ -1,3 +1,5 @@
+mod media;
+
 use serde_json::Value;
 use std::collections::{BTreeSet, HashMap};
 use std::env;
@@ -16,7 +18,9 @@ usage: scottland audio mic-mute
        scottland audio output sink [sink-name]
        scottland audio output next
        scottland audio volume <raise|lower|mute-toggle|+N|-N>
-       scottland audio brightness keyboard mute <on|off>";
+       scottland audio brightness keyboard mute <on|off>
+       scottland audio source <next|previous>
+       scottland audio media <play-pause|next|previous>";
 
 fn main() -> ExitCode {
     match dispatch(&env::args().skip(1).collect::<Vec<_>>()) {
@@ -54,6 +58,13 @@ fn dispatch(args: &[String]) -> Result<(), String> {
             if brightness == "brightness" && keyboard == "keyboard" && mute == "mute" =>
         {
             keyboard_mic_mute(action)
+        }
+        [command, action]
+            if (command == "source" && matches!(action.as_str(), "next" | "previous"))
+                || (command == "media"
+                    && matches!(action.as_str(), "play-pause" | "next" | "previous")) =>
+        {
+            media::run(command, action)
         }
         [] => Err(USAGE.to_string()),
         _ => Err(USAGE.to_string()),
