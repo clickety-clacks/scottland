@@ -220,6 +220,10 @@ fn wayfire_call(session: &scottland::session::Session, method: &str) -> Result<V
     let socket = session
         .wayfire_socket()
         .ok_or_else(|| "the selected session has no Wayfire IPC socket".to_string())?;
+    request_wayfire(socket, method, json!({}))
+}
+
+pub fn request_wayfire(socket: &Path, method: &str, data: Value) -> Result<Value, String> {
     let mut stream = UnixStream::connect(socket).map_err(|error| {
         format!("could not connect to the selected session compositor: {error}")
     })?;
@@ -227,7 +231,7 @@ fn wayfire_call(session: &scottland::session::Session, method: &str) -> Result<V
         .set_read_timeout(Some(Duration::from_secs(2)))
         .and_then(|_| stream.set_write_timeout(Some(Duration::from_secs(2))))
         .map_err(|error| format!("could not set the compositor IPC deadline: {error}"))?;
-    let body = serde_json::to_vec(&json!({"method": method, "data": {}}))
+    let body = serde_json::to_vec(&json!({"method": method, "data": data}))
         .map_err(|error| format!("could not encode the compositor query: {error}"))?;
     let size = u32::try_from(body.len())
         .map_err(|_| "compositor query exceeds the protocol limit".to_string())?;

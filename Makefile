@@ -32,7 +32,9 @@ tools-test:
 	sh tests/omarchy-notify-test.sh
 
 clipboard-test:
-	python3 tests/clipboard-list-test.py
+	$(CARGO) test --locked --manifest-path core/tools/Cargo.toml --target-dir build/cargo -p scottland-widget
+	$(CARGO) build --locked --manifest-path core/tools/Cargo.toml --target-dir build/cargo -p scottland-widget
+	SCOTTLAND_WIDGET_TEST_BIN=$(CURDIR)/build/cargo/debug/scottland-widget python3 tests/clipboard-list-test.py
 	$(MAKE) --no-print-directory clipboard-keymap-test
 	$(MAKE) --no-print-directory clipboard-paste-test
 
