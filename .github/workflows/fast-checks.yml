@@ -12,6 +12,13 @@ on:
 permissions:
   contents: read
 
+# Cancel superseded ordinary pull request runs (opened, synchronize, reopened).
+# Label-triggered evidence runs and merge group runs keep unique groups and are
+# never cancelled.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.action != 'labeled' && github.event.action != 'unlabeled' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.action != 'labeled' && github.event.action != 'unlabeled' }}
+
 jobs:
   build:
     name: Scottland 0.3 build
