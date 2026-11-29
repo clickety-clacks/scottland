@@ -18,7 +18,13 @@ with tempfile.TemporaryDirectory(prefix="solar-package-") as temp:
     pkgroot = scratch/"packages"
     srcdir = scratch/"src"
     (srcdir/"tools/bin").mkdir(parents=True)
-    (srcdir/"tools/lib/agent_window_resolver").mkdir(parents=True)
+    resolver = srcdir/"tools/lib/agent_window_resolver"
+    resolver.mkdir(mode=0o700, parents=True)
+    for source in (ROOT/"core/tools/vendor/agent_window_resolver").iterdir():
+        if source.suffix in {".py", ".json"}:
+            staged = resolver/source.name
+            staged.write_bytes(source.read_bytes())
+            staged.chmod(0o600)
     (srcdir/"cargo/release").mkdir(parents=True)
     for relative in ("tools/bin/scottland", "cargo/release/attentiond"):
         artifact = srcdir/relative
@@ -30,6 +36,7 @@ with tempfile.TemporaryDirectory(prefix="solar-package-") as temp:
     command = r'''
 set -e
 shopt -s nullglob
+umask 077
 startdir="$STARTDIR"
 source "$STARTDIR/PKGBUILD"
 printf 'SOURCE_VERSION=%s-%s\n' "$pkgver" "$pkgrel"
@@ -49,6 +56,12 @@ printf 'SUNLIGHT_OPTS=%s\n' "${optdepends[*]}"
                             capture_output=True, text=True, timeout=30)
     assert result.returncode == 0, result.stdout+result.stderr
     core = pkgroot/"core/usr/lib/scottland"
+    installed_resolver = core/"tools/lib/agent_window_resolver"
+    assert installed_resolver.stat().st_mode & 0o777 == 0o755
+    assert {p.name for p in installed_resolver.iterdir()} == {p.name for p in resolver.iterdir()}
+    for installed in installed_resolver.iterdir():
+        assert installed.stat().st_mode & 0o777 == 0o644, installed
+        assert installed.read_bytes() == (resolver/installed.name).read_bytes(), installed
     sunlight = pkgroot/"sunlight/usr/lib/scottland"
     assert not (core/"autostart.d/07-solar-theme").exists()
     assert not (core/"libexec/scottland-solar-theme").exists()
