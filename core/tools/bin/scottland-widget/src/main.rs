@@ -1,4 +1,6 @@
 mod emoji;
+mod keybinding_labels;
+mod keybindings;
 
 use std::env;
 use std::io::{self, Write};
@@ -8,8 +10,10 @@ use scottland_widget::{SystemBackend, run};
 
 fn main() -> ExitCode {
     let mut args = env::args_os().skip(1).peekable();
-    if args.next_if(|arg| arg == "emoji").is_some() {
-        return ExitCode::from(emoji::run(args));
+    match args.peek().and_then(|arg| arg.to_str()) {
+        Some("emoji") => return ExitCode::from(emoji::run(args.skip(1))),
+        Some("keybindings") => return ExitCode::from(keybindings::run(args.skip(1))),
+        _ => {}
     }
     let output = run(args, &mut SystemBackend::default());
     if let Err(error) = io::stdout().write_all(&output.stdout) {
