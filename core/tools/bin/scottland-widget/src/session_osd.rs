@@ -188,8 +188,12 @@ fn read_line_limited(stream: &mut UnixStream, limit: usize) -> io::Result<Vec<u8
 pub fn focused_output_name() -> Result<String, String> {
     let session = scottland::session::current(None)
         .map_err(|error| format!("could not identify the running Scottland session: {error}"))?;
-    let focused = wayfire_call(&session, "window-rules/get-focused-output")?;
-    let outputs = wayfire_call(&session, "window-rules/list-outputs")?;
+    focused_output_for(&session)
+}
+
+pub fn focused_output_for(session: &scottland::session::Session) -> Result<String, String> {
+    let focused = wayfire_call(session, "window-rules/get-focused-output")?;
+    let outputs = wayfire_call(session, "window-rules/list-outputs")?;
     focused_output_from(&focused, &outputs)
 }
 

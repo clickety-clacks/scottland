@@ -1,7 +1,7 @@
 # Generic list picker
 
 Scottland core provides one list picker for any distro and any `scottland-*` tool.
-It is invoked through the `scottland-list-picker` command, which is available from
+It is invoked through `scottland-widget select-list` or the compatibility command `scottland-list-picker`, which is available from
 the core installation and runs in Scottland's existing Quickshell layer.
 
 ## Command and input/output
