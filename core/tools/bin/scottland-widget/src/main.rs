@@ -1,3 +1,6 @@
+mod clipboard;
+mod clipboard_labels;
+mod clipboard_protocol;
 mod emoji;
 mod keybinding_labels;
 mod keybindings;
@@ -15,6 +18,7 @@ fn main() -> ExitCode {
         Some("emoji") => return ExitCode::from(emoji::run(args.skip(1))),
         Some("keybindings") => return ExitCode::from(keybindings::run(args.skip(1))),
         Some("select-list") => return ExitCode::from(list_picker::run(args.skip(1))),
+        Some("clipboard") => return ExitCode::from(clipboard::run(args.skip(1))),
         _ => {}
     }
     let output = run(args, &mut SystemBackend::default());
