@@ -602,6 +602,12 @@ write_png(pattern_png, pattern_w, pattern_h, pattern)
 fx, fy, fw, fh = show_fixture('pattern', '--image', str(pattern_png))
 check('fixture: the pattern window is on the first output at its own size',
       (fw, fh) == (pattern_w, pattern_h) and fx - ox + fw <= OW and fy - oy + fh <= OH, (fx, fy, fw, fh))
+ensure_focus(H1)
+(switch / 'real-window-list').touch()
+r = capture('region', 'windows', actions=lambda: click(fx + fw // 2, fy + fh // 2))
+check('CP1 windows: the installed control tool supplies the real window rectangle',
+      r.rc == 0 and r.stdout == geo(fx - ox, fy - oy, fw, fh), r)
+(switch / 'real-window-list').unlink()
 listing(A, B)
 shot = []
 def hover_and_grab():

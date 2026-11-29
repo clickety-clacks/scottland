@@ -25,7 +25,7 @@ Settings and window commands:
   get                                      print live Scottland settings as JSON
   set NAME VALUE                          change a live Scottland setting
   stdin                                    apply setting updates from stdin
-  windows                                  list open Scottland windows
+  windows [--json]                         list open Scottland windows
   present WINDOW_ID                        bring a window or its widget to the center
   transparency toggle                      toggle the focused window's transparency
   transparency status [WINDOW_ID]          report a window's transparency override
@@ -340,6 +340,15 @@ pub fn run(args: &[String]) -> Result<u8> {
         "windows" if args.is_empty() => {
             Ctl::connect()?.windows()?;
             Ok(0)
+        }
+        "windows" if args == ["--json"] => {
+            let state =
+                Ctl::connect()?.call("scottland/layout-state", json!({"capture_geometry": true}))?;
+            let windows = state
+                .get("views")
+                .filter(|views| views.is_array())
+                .ok_or_else(|| "Scottland returned no window list".to_string())?;
+            print_json(windows.clone())
         }
         "notes" => notes_command(args),
         "launch" => launch_command(args),

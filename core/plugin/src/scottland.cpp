@@ -9613,6 +9613,8 @@ class scottland_plugin_t : public wf::plugin_interface_t,
             auto cursor_view = wf::get_core().get_cursor_focus_view();
             reply["cursor_view"] = cursor_view ? (int64_t)cursor_view->get_id() : (int64_t)-1;
         }
+        const bool capture_geometry = data.has_member("capture_geometry") &&
+            data["capture_geometry"].is_bool() && data["capture_geometry"].as_bool();
         for (auto& any_view : wf::get_core().get_all_views())
         {
             auto view = wf::toplevel_cast(any_view);
@@ -9632,6 +9634,25 @@ class scottland_plugin_t : public wf::plugin_interface_t,
             if (getenv("SCOTTLAND_TEST_MODEL")) entry["parented"] = bool(view->parent);
             entry["preview"] = (link && link->previewing()) || (link_of_widget(view) && link_of_widget(view)->previewing());
             entry["hidden"] = !view->get_root_node()->is_enabled();
+            if (capture_geometry)
+            {
+                auto output = view->get_output();
+                entry["output"] = wf::json_t{};
+                if (output) entry["output"] = output_name(output);
+                entry["rect"] = wf::json_t{};
+                if (output && !entry["hidden"].as_bool())
+                {
+                    auto geometry = view->get_geometry();
+                    auto shown = frame_of(view, false) ? scene_rectangle(view, output) :
+                        scottland::rectf_t{float(geometry.x), float(geometry.y),
+                            float(geometry.x + geometry.width), float(geometry.y + geometry.height)};
+                    auto origin = wf::origin(output->get_layout_geometry());
+                    entry["rect"]["x"] = shown.x1 + origin.x;
+                    entry["rect"]["y"] = shown.y1 + origin.y;
+                    entry["rect"]["width"] = shown.width();
+                    entry["rect"]["height"] = shown.height();
+                }
+            }
             entry["zone"]  = zone_name(placement.zone);
             entry["scale"] = placement.scale;
             auto transformer = view->get_transformed_node()->get_transformer<
