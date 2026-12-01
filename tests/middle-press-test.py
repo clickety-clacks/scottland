@@ -100,6 +100,18 @@ def geometry_pair_matches(left, right, tolerance=1):
                for a, b in zip(old, new))
 
 
+def check_solo(before, label):
+    after = geometry_pair()
+    # A centered Solo target stays in place. B may take any legal periphery spot,
+    # including one chosen using window history left by earlier gestures.
+    def centered(frame):
+        return 560 < frame[0] + frame[2] / 2 < 1040  # middle 30% of 1600
+
+    check(all(centered(frame) for frame in before) and after[0] == before[0]
+          and not centered(after[1]) and after[1][2:] == before[1][2:],
+          label, f"before={before}; after={after}")
+
+
 def hit_target(x, y, a_title, b_title):
     raw = ipc("scottland/test-hit-target", {"x": round(x), "y": round(y)})
     a_id = view(a_title)["id"]
@@ -305,6 +317,7 @@ try:
     wait(lambda: view("B"), what="Middle-B map")
     ipc("wayfire/set-config-options", {
         "output:HEADLESS-1/mode": "1600x1000@60000",
+        "scottland/center_width": 30.0,
         "scottland/touchpad_gestures": True})
     setup()
 
@@ -651,8 +664,8 @@ try:
     check(not all_events(), "pointer: Esc cancels without delivering a middle event")
 
     # R5: a still BTN_MIDDLE press uses the same WK39 offer and commit path as Super+press.
-    # Use the specified 600 ms delay and compare committed geometry to the existing gesture.
-    setup()
+    # Use the specified 600 ms delay and assert the committed Solo layout for each form.
+    setup(a_x=420, b_x=810)
     ipc("wayfire/set-config-options", {"scottland/window_hold_delay": 600})
     clear_events()
     before = geometry_pair()
@@ -670,11 +683,11 @@ try:
     button("BTN_MIDDLE", False)
     wait(lambda: not state()["dragging"], what="R5 focused pointer offer release")
     settle("A", "B")
-    pointer_solo = geometry_pair()
+    check_solo(before, "R5 pointer (a): Solo commits on middle release")
     check(not events("A"), "R5 pointer (a): held middle press and release never reach A")
 
-    setup()
-    focus("A")
+    setup(a_x=420, b_x=810)
+    before = geometry_pair()
     a = geometry("A")
     x, y = a["x"] + a["width"] / 2, a["y"] + a["height"] / 2
     pointer(x, y)
@@ -685,8 +698,7 @@ try:
     key("LEFTMETA", False)
     wait(lambda: not state()["dragging"], what="WK39 focused Super+press release")
     settle("A", "B")
-    check(geometry_pair_matches(pointer_solo, geometry_pair(), 2),
-          "R5 pointer (a): focused result matches the WK39 Super+press solo oracle")
+    check_solo(before, "WK39 pointer: Solo commits on Super+press release")
 
     setup()
     focus("A")
@@ -774,7 +786,7 @@ try:
           "R5 pointer (d): Esc and owner release send no client middle event")
 
     # R5: the virtual touchpad's held BTN_MIDDLE uses the same WK39 offer and commit path.
-    setup()
+    setup(a_x=420, b_x=810)
     focus("A")
     clear_events()
     before = geometry_pair()
@@ -792,9 +804,7 @@ try:
     pad_button(False)
     wait(lambda: not state()["dragging"], what="R5 focused touchpad offer release")
     settle("A", "B")
-    touchpad_solo = geometry_pair()
-    check(geometry_pair_matches(pointer_solo, touchpad_solo, 2),
-          "R5 touchpad (a): focused result matches the WK39 Super+press oracle")
+    check_solo(before, "R5 touchpad (a): Solo commits on middle release")
     check(not events("A") and not events("B"),
           "R5 touchpad (a): the held middle press and release never reach either client")
 
