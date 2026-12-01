@@ -960,7 +960,11 @@ sleep 3.2
 read -r fx fy fw fh <<<"$(view_field front-app "round(f['x']), round(f['y']), round(f['width']), round(f['height'])")"
 read -r kx ky kw kh <<<"$(view_field back-app "round(f['x']), round(f['y']), round(f['width']), round(f['height'])")"
 overlap() { tests/headless.sh run grim -g "$(( (fx + kx + kw) / 2 )),$((ky + kh / 2)) 1x1" -t ppm - 2>/dev/null | tail -c 3 | od -An -tu1 | tr -s ' '; }
-super_drag $((fx + fw / 2)) $((fy + fh / 2)) $((fx + fw / 2 + 10)) $((fy + fh / 2))      # dropped: held above
+# Cross the hold wobble before returning to the 10 px drop point. Staying within
+# the wobble for this whole gesture can offer Solo instead of starting a drag.
+front_id=$(view_field front-app "v['id']")
+selected=$(cover_drag $((fx + fw / 2)) $((fy + fh / 2)) $((fx + fw / 2 + 10)) $((fy + fh / 2)) "$front_id")
+check "L29 the re-grab selects the front window for a drag" [ "$selected" = "$front_id" ]
 sleep 0.3
 click $((kx + 20)) $((ky + kh - 20)); sleep 0.5
 check "L29 clicking another window during a drop's hold brings it forward" [ "$(overlap)" = " 192 0 0" ]

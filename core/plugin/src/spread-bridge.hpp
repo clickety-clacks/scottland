@@ -82,7 +82,15 @@
         out << zone.center << ',' << zone.rail << ',' << zone.minimum << ',' <<
             zone.maximum << ',' << zone.blend << ',' << *zone.curve_text << ';' <<
             screen.width << 'x' << screen.height << ';' << a.x << ',' << a.y << ',' << a.width << ',' << a.height << ';';
-        out << "drag:" << (drag->view ? drag->view->get_id() : 0) << ';';
+        // A held Solo ends its own drag before committing. That drag is outside the snapshot,
+        // just like the Solo window and its card. Other drags still invalidate the result.
+        auto dragged = drag->view ? drag->view->get_id() : 0;
+        if (excluded && dragged)
+        {
+            auto widget = link_of_widget(drag->view);
+            if (dragged == excluded || (widget && widget->window_id == excluded)) dragged = 0;
+        }
+        out << "drag:" << dragged << ';';
         auto wset = output->wset();
         if (!wset) return "";
         const auto& view_ids = spread_mapped_views.members(wset.get());
@@ -581,7 +589,7 @@
                 // form, its output) are what they were when the key was held.
                 auto now_window = wf::toplevel_cast(view_by_id(id));
                 auto shown_now = represented_view(id);
-                if (spread_signature(output, id) != signature || !now_window || !shown_now ||
+                if (drag->view || spread_signature(output, id) != signature || !now_window || !shown_now ||
                     shown_now->get_output() != output || bool(link_of_window(now_window)) != widget_before ||
                     now_window->get_geometry().width != g.width || now_window->get_geometry().height != g.height)
                 {

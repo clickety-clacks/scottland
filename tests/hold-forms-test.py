@@ -470,6 +470,38 @@ def cancelled_touchpad_hold_never_commits():
     ok, _ = holds(lambda: frames(A, B) == f0, 1.0)
     check(ok, 'cancelled without a lift: nothing committed (Wayfire)', str(frames(A, B)))
 
+def preview_touchpad_solo():
+    setup(SOLO, A)
+    before = frames(A, B, C)
+    c_spot = (before[C][0] + 350, before[C][1] + 250)
+    check(in_center(C, area) and light(px(*c_spot)), 'fixture: C is visible in the center')
+    pointer(*center(A))
+    pad('hold_begin', fingers=3)
+    need(lambda: not light(px(*c_spot)), 3, 'touchpad solo preview displaces C on screen')
+    check(frames(A, B, C) == before, 'touchpad solo preview leaves true geometry unchanged')
+    return before, c_spot
+
+@scenario
+def touchpad_solo_lift_commits():
+    'lifting three fingers keeps the Solo layout shown in the preview'
+    before, c_spot = preview_touchpad_solo()
+    pad('hold_end', cancelled=False)
+    need(lambda: not in_center(C, area), 3, 'touchpad solo commits on lift')
+    after = stable(A, B, C)
+    check(after[A] == before[A] and after[B] == before[B],
+          'Solo keeps the held window and the unrelated resident in place', str(after))
+    ok, detail = holds(lambda: frames(A, B, C) == after and not light(px(*c_spot)), .5)
+    check(ok, 'the committed Solo layout persists after release', str(detail))
+
+@scenario
+def touchpad_solo_cancel_discards_preview():
+    'cancelling a three-finger hold without a following swipe restores the Solo preview'
+    before, c_spot = preview_touchpad_solo()
+    pad('hold_end', cancelled=True)
+    need(lambda: light(px(*c_spot)), 3, 'C is drawn back at its original spot after cancel')
+    ok, detail = holds(lambda: frames(A, B, C) == before and light(px(*c_spot)), .5)
+    check(ok, 'cancelled Solo restores the original layout', str(detail))
+
 @scenario
 def touchpad_offer_lift_and_swipe():
     'three fingers: lifting takes the offer; a two-finger swipe meanwhile is ignored'
