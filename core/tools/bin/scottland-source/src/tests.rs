@@ -398,6 +398,64 @@ fn unavailable_packaged_tools_are_named_and_filtered() {
 }
 
 #[test]
+fn source_status_distinguishes_legacy_evidence_from_byte_and_path_mismatches() {
+    let scratch = Scratch::new();
+    let source = scratch.0.join("source");
+    let (commit, _) = create_workspace_repository(&source);
+    let system = package_system(&scratch.0.join("package-root"));
+    let paths = &system.paths;
+    fs::create_dir_all(paths.source_repo.parent().unwrap()).unwrap();
+    git_ok(
+        &source,
+        &["clone", "--bare", ".", paths.source_repo.to_str().unwrap()],
+    );
+    fs::create_dir_all(paths.package_source.as_path()).unwrap();
+    fs::write(&paths.package_commit, format!("{commit}\n")).unwrap();
+    fs::create_dir_all(&paths.base_tools).unwrap();
+    fs::create_dir_all(paths.build_bin(&commit)).unwrap();
+    fs::create_dir_all(paths.switch.parent().unwrap()).unwrap();
+    fs::create_dir_all(&paths.tool_bin).unwrap();
+    symlink(paths.build_dir(&commit), &paths.switch).unwrap();
+
+    for (name, bytes) in [
+        ("example-source", "#!/bin/sh\necho test-source\n"),
+        ("example-tool", "#!/bin/sh\nexit 2\n"),
+    ] {
+        write_executable(&paths.base_tools.join(name), bytes);
+        write_executable(&paths.build_bin(&commit).join(name), bytes);
+        symlink(paths.tool_target(name), paths.tool_link(name)).unwrap();
+    }
+
+    let inspect = || system.inspect_tool_provenance(&commit).unwrap().join("\n");
+    assert!(inspect().contains("selected binaries match build evidence"));
+    let binary = paths.build_bin(&commit).join("example-tool");
+    write_executable(&binary, "#!/bin/sh\necho locally-built\n");
+    assert!(inspect().contains("unverified: example-tool: bytes differ from the package copy"));
+
+    let checksums = paths.build_dir(&commit).join("tool-checksums");
+    fs::create_dir(&checksums).unwrap();
+    let checksum = Command::new("sha256sum").arg(&binary).output().unwrap();
+    let checksum = String::from_utf8(checksum.stdout).unwrap();
+    fs::write(
+        checksums.join("example-tool"),
+        checksum.split_whitespace().next().unwrap(),
+    )
+    .unwrap();
+    assert!(inspect().contains("selected binaries match build evidence"));
+    write_executable(&binary, "#!/bin/sh\necho changed\n");
+    assert!(inspect().contains("byte mismatch: example-tool"));
+
+    fs::remove_file(&binary).unwrap();
+    assert!(inspect().contains("path mismatch: example-tool: selected executable is missing"));
+    symlink(paths.base_tools.join("example-tool"), &binary).unwrap();
+    assert!(
+        inspect().contains(
+            "path mismatch: example-tool: selected path is not an executable regular file"
+        )
+    );
+}
+
+#[test]
 fn package_removal_drops_switch_before_mechanism_links() {
     let scratch = Scratch::new();
     let paths = Paths::under_root("example", &scratch.0, scratch.0.join("state"));

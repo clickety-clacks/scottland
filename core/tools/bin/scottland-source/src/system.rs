@@ -2,6 +2,7 @@ use crate::error::{Error, Result};
 use crate::git;
 use crate::paths::Paths;
 use crate::workspace::Workspace;
+use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 use std::env;
 use std::ffi::{OsStr, OsString};
@@ -257,6 +258,124 @@ impl System {
         match self.switch_target()? {
             Some(directory) => self.bin_names_from_store(&directory),
             None => Ok(BTreeSet::new()),
+        }
+    }
+
+    pub fn inspect_tool_provenance(&self, commit: &str) -> Result<Vec<String>> {
+        let build = self.paths.build_dir(commit);
+        let expected_bin = build.canonicalize()?.join("bin");
+        let checksums = build.join("tool-checksums");
+        let mut names = self.installed_tool_names()?;
+        names.insert(format!("{}-source", self.paths.product));
+        match fs::read_dir(&checksums) {
+            Ok(entries) => {
+                for entry in entries {
+                    if let Ok(name) = entry?.file_name().into_string() {
+                        if is_product_binary(&name, &self.paths.product) {
+                            names.insert(name);
+                        }
+                    }
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+        let matching_package = fs::read_to_string(&self.paths.package_commit)
+            .is_ok_and(|value| value.trim() == commit);
+        if matching_package {
+            let packaged = crate::workspace::bin_names_at(
+                &self.paths.source_repo,
+                &self.paths.product,
+                commit,
+            )?;
+            names.extend(packaged.into_iter().filter(|name| {
+                packaged_tool_unavailability(&self.paths.base_tools.join(name))
+                    .is_ok_and(|value| value.is_none())
+            }));
+        }
+
+        let mut findings = Vec::new();
+        for name in names {
+            let binary = build.join("bin").join(&name);
+            let link = self.paths.tool_link(&name);
+            let metadata = match fs::symlink_metadata(&binary) {
+                Ok(metadata) => metadata,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    findings.push(format!(
+                        "path mismatch: {name}: selected executable is missing"
+                    ));
+                    continue;
+                }
+                Err(error) => {
+                    findings.push(format!(
+                        "unverified: {name}: cannot inspect executable: {error}"
+                    ));
+                    continue;
+                }
+            };
+            let resolved = link.canonicalize();
+            if !metadata.is_file() || metadata.permissions().mode() & 0o111 == 0 {
+                findings.push(format!(
+                    "path mismatch: {name}: selected path is not an executable regular file"
+                ));
+            } else if !self.is_mechanism_link(&link, OsStr::new(&name))
+                || resolved.as_deref().ok() != Some(expected_bin.join(&name).as_path())
+            {
+                findings.push(format!(
+                    "path mismatch: {name}: {} does not select {}",
+                    link.display(),
+                    binary.display()
+                ));
+            } else if let Some(finding) =
+                self.inspect_tool_bytes(&binary, &checksums.join(&name), &name, matching_package)
+            {
+                findings.push(finding);
+            }
+        }
+        if findings.is_empty() {
+            findings.push(format!(
+                "selected binaries match build evidence for {commit}"
+            ));
+        }
+        Ok(findings)
+    }
+
+    fn inspect_tool_bytes(
+        &self,
+        binary: &Path,
+        checksum: &Path,
+        name: &str,
+        matching_package: bool,
+    ) -> Option<String> {
+        let unverified = |reason: &str| Some(format!("unverified: {name}: {reason}"));
+        let expected = match fs::read_to_string(checksum) {
+            Ok(value) if valid_checksum(value.trim()) => value.trim().to_owned(),
+            Ok(_) => return unverified("invalid build checksum"),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                // Legacy stores did not record their origin. An exact package match
+                // verifies the bytes, but a different local build can share its commit.
+                let packaged = self.paths.base_tools.join(name);
+                if !matching_package
+                    || !packaged_tool_unavailability(&packaged).is_ok_and(|value| value.is_none())
+                {
+                    return unverified("no recorded build checksum or matching package copy");
+                }
+                return match (tool_checksum(binary), tool_checksum(&packaged)) {
+                    (Ok(active), Ok(package)) if active == package => None,
+                    (Ok(_), Ok(_)) => {
+                        unverified("bytes differ from the package copy and build origin is unknown")
+                    }
+                    _ => unverified("could not read tool or package checksum"),
+                };
+            }
+            Err(_) => return unverified("could not read build checksum"),
+        };
+        match tool_checksum(binary) {
+            Ok(actual) if actual == expected => None,
+            Ok(_) => Some(format!(
+                "byte mismatch: {name}: differs from recorded build checksum"
+            )),
+            Err(_) => unverified("could not read tool checksum"),
         }
     }
 
@@ -717,6 +836,7 @@ impl System {
                 BinaryOrigin::UserBuild => copy_user_binary(&built, &installed)?,
             }
             fs::set_permissions(&installed, fs::Permissions::from_mode(0o755))?;
+            self.record_tool_checksum(commit, name, &installed)?;
         }
         set_tree_readable(&source)?;
         fs::set_permissions(&bin, fs::Permissions::from_mode(0o755))?;
@@ -759,9 +879,18 @@ impl System {
                 BinaryOrigin::UserBuild => copy_user_binary(&built, &installed)?,
             }
             fs::set_permissions(&installed, fs::Permissions::from_mode(0o755))?;
+            self.record_tool_checksum(commit, name, &installed)?;
             restored.push(name.clone());
         }
         Ok(restored)
+    }
+
+    fn record_tool_checksum(&self, commit: &str, name: &str, binary: &Path) -> Result<()> {
+        let directory = self.paths.build_dir(commit).join("tool-checksums");
+        let checksum = tool_checksum(binary)?;
+        fs::create_dir_all(&directory)?;
+        fs::write(directory.join(name), format!("{checksum}\n"))?;
+        Ok(())
     }
 
     fn remove_unavailable_store_tools(
@@ -770,11 +899,18 @@ impl System {
         available_tools: &BTreeSet<String>,
     ) -> Result<Vec<String>> {
         let stored_names = self.bin_names_from_store(&self.paths.build_dir(commit))?;
-        let disabled_names: Vec<_> = stored_names
-            .difference(available_tools)
-            .cloned()
-            .collect();
+        let disabled_names: Vec<_> = stored_names.difference(available_tools).cloned().collect();
         for name in &disabled_names {
+            let checksum = self
+                .paths
+                .build_dir(commit)
+                .join("tool-checksums")
+                .join(name);
+            match fs::remove_file(checksum) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error.into()),
+            }
             fs::remove_file(self.paths.build_bin(commit).join(name))?;
         }
         Ok(disabled_names)
@@ -1515,6 +1651,17 @@ pub fn require_root() -> Result<()> {
     } else {
         Err(Error::new("this source operation requires root"))
     }
+}
+
+fn valid_checksum(value: &str) -> bool {
+    value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+fn tool_checksum(path: &Path) -> Result<String> {
+    let mut input = fs::File::open(path)?;
+    let mut hash = Sha256::new();
+    std::io::copy(&mut input, &mut hash)?;
+    Ok(format!("{:x}", hash.finalize()))
 }
 
 fn is_product_binary(name: &str, product: &str) -> bool {
