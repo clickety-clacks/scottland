@@ -163,6 +163,15 @@ def filter_query_check(output):
     wait_for(lambda: hints()['active'], label='latched Window Mode for filter')
     before = filter_crop()
     solves_before = spread()['solves']
+    for modifier in ('LEFTCTRL', 'LEFTSHIFT', 'LEFTMETA'):
+        key(modifier, True)
+        try:
+            tap('SPACE')
+        finally:
+            key(modifier, False)
+        check(hints()['active'] and spread()['solves'] == solves_before and
+              sum(abs(a - b) for a, b in zip(before, filter_crop())) < 10000,
+              f'{modifier}+Space leaves Window Mode active without opening the filter')
     key('SPACE', True)
     key('SPACE', True)
     key('SPACE', False)
