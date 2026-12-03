@@ -74,7 +74,10 @@ goes to a rail or becomes a widget.
 the solve runs on the event loop in 2 ms slices with the loop free for at least 1 ms between them
 (`spread-job.hpp`: the solve is suspended inside its unit operations on its own small stack, so the
 worker can call the same `step()` later). A keyboard solo commits the best validated checkpoint after
-12 ms of solving or 30 ms of waiting, at the first event-loop turn after that limit. The first
+12 ms of solving or 30 ms of waiting, at the first event-loop turn after that limit. If there is
+one movable peer and no other obstacle besides the solo target, a keyboard hold can continue in
+slices after that limit until it has a validated move, finishes, or reaches 4,096 work units.
+This lets a simple placement survive a delayed compositor turn. The first
 arrangement offers a checkpoint after each arrival it places (the rest at their seed spots), so a
 cut delivers the progress made. Measured in the real build (the ARM test machine, headless,
 `tests/spread-load-test.py`, 2026-10-04): 12, 24 and 40 windows took 1, 5 and 5 slices, longest
@@ -165,8 +168,8 @@ reloaded).
   not (Fable's W2).
 - The spacing pass also rejects a trial that brings any pair closer than it was or than the
   clearance sought (Astra's review: two nudged windows narrowed a non-close pair from 11.7 to 3.8 pt).
-- Keyboard delivery waits up to 30 ms (final.md targets 16 ms): on the event loop, 12 ms of solving
-  spread over 2 ms slices cannot be delivered sooner.
+- The ordinary keyboard delivery limit is 30 ms (final.md targets 16 ms). The single-peer
+  allowance above only applies when the ordinary deadline finds no validated move.
 - A pinned resident that moves vertically at its own x keeps its pin ("same scale", decision 4);
   anywhere else it takes the natural scale there and loses the pin.
 - The work cap is 1,000,000 of this kernel's units (about 12 ms on the x86 test machine); final.md's 150,000 was a
