@@ -155,8 +155,6 @@ try:
     target_before, peer_before = geometry(target), geometry(peer)
     ipc('scottland/spread-state', {'expire_solo': True})
     alt(True)
-    key('LEFTALT', False)
-    wait(lambda: hints()['active'], what='latched Window Mode')
     text = hint(target)['hint'].upper()
     for letter in text[:-1]:
         key(letter, True)
@@ -169,6 +167,7 @@ try:
         check(geometry(target) == target_before, 'deadline: the held Solo target stays at its frame')
     finally:
         key(last, False)
+        key("LEFTALT", False)
         ipc('scottland/spread-state', {'expire_solo': False})
         key('ESC', True)
         key('ESC', False)
