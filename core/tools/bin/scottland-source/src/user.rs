@@ -70,7 +70,9 @@ fn status(system: &System) -> Result<()> {
         }
 
         if let Some(installed) = installed.as_deref() {
-            report_binary_versions(system, installed)?;
+            for finding in system.inspect_tool_provenance(installed)? {
+                println!("active tools: {finding}");
+            }
             if let Some(release) = release.as_deref() {
                 let installed_tools = system.installed_tool_names()?;
                 let release_tools = bin_names_at(&paths.source_repo, &paths.product, release)?;
@@ -173,33 +175,6 @@ fn status(system: &System) -> Result<()> {
                 Err(error) => println!("uncommitted changes: {error}"),
             }
         }
-    }
-    Ok(())
-}
-
-fn report_binary_versions(system: &System, installed: &str) -> Result<()> {
-    let mut mismatches = Vec::new();
-    for name in system.installed_tool_names()? {
-        let binary = system.paths.tool_link(&name);
-        let output = Command::new(&binary).arg("--version").output();
-        let reports_commit = output.is_ok_and(|output| {
-            output.status.success()
-                && String::from_utf8_lossy(&output.stdout)
-                    .split_whitespace()
-                    .last()
-                    == Some(installed)
-        });
-        if !reports_commit {
-            mismatches.push(name);
-        }
-    }
-    if mismatches.is_empty() {
-        println!("tool versions: every active binary reports {installed}");
-    } else {
-        println!(
-            "tool versions: these binaries do not report installed {installed}: {}",
-            mismatches.join(", ")
-        );
     }
     Ok(())
 }

@@ -240,6 +240,7 @@ Candidate source; eight focused helper behavior scenarios pass; compositor build
 | ID | Invariant | Status |
 |---|---|---|
 | SA1 | Package adoption requires `base.commit` to match the full source commit reported by the packaged `scottland-source`; it refuses a missing or mismatched source identity and a missing or non-executable source CLI. A missing or non-executable other source-declared packaged tool produces a warning naming that tool and omits only it; adoption continues with the available tools. The activated detached source store has its commit marker and every tool it exposes is executable. | Implemented; package adoption regressions in `core/tools` tests. |
+| SA2 | Source status checks that active tool links select the installed executables and compares their bytes with recorded build checksums. A legacy store can verify an exact byte match against the package copy for the same commit. Without sufficient build evidence, status reports the tool as unverified. Tools may omit commit-bearing version output. | Implemented with source status regression coverage. |
 
 ## Terminal theme push
 
