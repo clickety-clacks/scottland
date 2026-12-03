@@ -2295,6 +2295,7 @@
 
     static std::optional<char> window_hint_letter(wlr_keyboard *keyboard, uint32_t code)
     {
+        if (!keyboard || !keyboard->keymap || !keyboard->xkb_state) return std::nullopt;
         const xkb_keysym_t *syms = nullptr;
         auto layout = xkb_state_key_get_layout(keyboard->xkb_state, code + 8);
         if (xkb_keymap_key_get_syms_by_level(keyboard->keymap, code + 8, layout, 0, &syms) == 1 &&
@@ -2311,6 +2312,8 @@
         bool alt = code == KEY_LEFTALT || code == KEY_RIGHTALT;
         auto keyboard = wlr_seat_get_keyboard(wf::get_core().get_current_seat());
         if (!keyboard || !keyboard->keymap) return;
+        // Wayfire emits this event before switching the seat to the keyboard that sent it.
+        auto hint_keyboard = ev->device ? wlr_keyboard_from_input_device(ev->device) : keyboard;
         if (down) held_keys.insert(code); else held_keys.erase(code);
         if (!down) arrow_repeats.erase(code);
         auto return_token = std::make_pair(ev->device, code);
@@ -2332,7 +2335,7 @@
         }
         if (!down && swallowed_keys.erase(code))
         {
-            if (auto letter = window_hint_letter(keyboard, code))
+            if (auto letter = window_hint_letter(hint_keyboard, code))
             {
                 window_keys.release(*letter, key_event_time(ev->event));
                 if (!window_keys.hold_waiting()) cancel_hold_ring(true); // released: a tap
@@ -2488,7 +2491,7 @@
         else if (code == KEY_F4) window_keys.close_selected();
         else
         {
-            if (auto letter = window_hint_letter(keyboard, code))
+            if (auto letter = window_hint_letter(hint_keyboard, code))
             {
                 window_keys.double_tap_delay = std::clamp(int(window_double_tap_delay), 1, 3000);
                 window_entries(true);
