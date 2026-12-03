@@ -2703,7 +2703,7 @@
         };
         window_keys.pair = [=] (uint64_t held, uint64_t partner) {
             keyboard_selection = true; pair_windows(held, partner); };
-        window_keys.solo = [=] (uint64_t id) { solo_window(id); };
+        window_keys.solo = [=] (uint64_t id) { solo_window(id, true); };
         window_keys.gather = [=] () { gather_screens(); };
         window_keys.hold_declined = [=] (uint64_t id, const char *why) {
             LOGI("scottland: hint hold on ", id, " declined: ", why); };

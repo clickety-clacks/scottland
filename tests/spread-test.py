@@ -147,6 +147,40 @@ try:
     W, H = out['width'], out['height']
     center_half = W * 33.333 / 200
     def zone_of(x): return 'center' if abs(x - W / 2) <= center_half else ('rail' if abs(x - W / 2) >= W / 2 - W * .02 else 'periphery')
+    # A late event-loop turn can consume the entire optimisation budget before any
+    # placement is ready. Expire it directly, then check the actual frames while held.
+    target, peer = launch('DeadlineSolo'), launch('DeadlinePeer')
+    setup([(peer, W // 2 + 290, H // 2 - 150, 400, 300),
+           (target, W // 2 + 5, H // 2 - 210, 400, 300)], target)
+    target_before, peer_before = geometry(target), geometry(peer)
+    ipc('scottland/spread-state', {'expire_solo': True})
+    alt(True)
+    key('LEFTALT', False)
+    wait(lambda: hints()['active'], what='latched Window Mode')
+    text = hint(target)['hint'].upper()
+    for letter in text[:-1]:
+        key(letter, True)
+        key(letter, False)
+    last = text[-1]
+    key(last, True)
+    try:
+        peer_after = wait(lambda: geometry(peer) if geometry(peer) != peer_before else None,
+                          what='peer placement while holding the focused hint past the solve deadline')
+        check(geometry(target) == target_before, 'deadline: the held Solo target stays at its frame')
+    finally:
+        key(last, False)
+        ipc('scottland/spread-state', {'expire_solo': False})
+        key('ESC', True)
+        key('ESC', False)
+    wait(lambda: not hints()['active'], what='leave Window Mode')
+    check(geometry(peer) == peer_after, 'deadline: peer placement persists after hint release')
+    for child in clients:
+        child.terminate()
+        child.wait(timeout=5)
+    clients.clear()
+    wait(lambda: not any(v['id'] in (target, peer) and v.get('mapped') for v in views()),
+         what='deadline fixture unmapped')
+
     S, A1, A2, R = launch('SoloS'), launch('SoloA1'), launch('SoloA2'), launch('SoloR')
     ids = (S, A1, A2, R)
     scene = [(R, 60, 900, 600, 400), (A1, 700, 100, 600, 450), (A2, 1300, 600, 500, 400), (S, 830, 370, 900, 700)]
