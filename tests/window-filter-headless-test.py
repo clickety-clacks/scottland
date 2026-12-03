@@ -144,7 +144,7 @@ try:
 
     # Hint filtering must not remove the excluded resident from Gather's solve.
     filtered_solves = ipc("scottland/spread-state")["solves"]
-    tap("SPACE")
+    tap("BACKSLASH")
     filtered_spread = until(
         lambda: (row if (row := ipc("scottland/spread-state"))["solves"] > filtered_solves else None),
         "filtered Gather did not solve")
@@ -164,12 +164,12 @@ try:
     solves = ipc("scottland/spread-state")["solves"]
     tap("LEFTALT")
     until(lambda: ipc("scottland/hints")["active"], "Gather Alt tap did not latch")
-    tap("SPACE")
+    tap("BACKSLASH")
     until(lambda: ipc("scottland/spread-state")["solves"] > solves,
-          "latched Space did not invoke Gather")
+          "latched Backslash did not invoke Gather")
     assert ipc("scottland/hints")["active"]
     tap("ESC")
-    print("PASS latched Space invokes Gather and stays in Window mode", flush=True)
+    print("PASS latched Backslash invokes Gather and stays in Window mode", flush=True)
 
     widget_title = "Filter Widget"
     children.append(subprocess.Popen(["foot", "-T", widget_title, "sleep", "90"],

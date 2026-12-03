@@ -318,7 +318,7 @@ try:
     running = wait(lambda: (lambda state: state if state['running'] and state['running_slices'] > 3 else None)(spread()),
         5, 'solo before gather')
     check(running['running'], 'queue: solo is in flight before Gather is pressed')
-    key('SPACE', True); key('SPACE', False)
+    key('BACKSLASH', True); key('BACKSLASH', False)
     wait(lambda: not spread()['running'] and solves() >= before + 2, 30, 'solo followed by Gather')
     queued_gather = spread()
     check(queued_gather['solves'] == before + 2 and queued_gather['last'].get('purpose') == 'gather' and

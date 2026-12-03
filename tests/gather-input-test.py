@@ -144,6 +144,50 @@ def settle(identifiers, timeout=5):
 def key_events(title):
     return [json.loads(line) for line in (artifacts / (title + '.keys')).read_text().splitlines()]
 
+def filter_crop():
+    frame = subprocess.check_output(['grim', '-t', 'ppm', '-g', '400,640 480x70', '-'])
+    return frame.split(b'\n', 3)[3]
+
+def filter_matches(title):
+    return next(v['opacity'] > 0 for v in ipc('scottland/layout-state')['views'] if v['title'] == title)
+
+def filter_query_check(output):
+    titles = ('Filter Target\\Suffix', 'Filter TargetSuffix', 'FilterTarget\\Suffix')
+    for title in titles:
+        clients.append(subprocess.Popen(['foot', '-T', title, 'sleep', '90'],
+                                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
+        row = wait_for(lambda: view(title), label=f'{title} mapped')
+        place_on_output(row['id'], output, .5, .35)
+    focus(view(titles[0])['id'])
+    tap('LEFTALT')
+    wait_for(lambda: hints()['active'], label='latched Window Mode for filter')
+    before = filter_crop()
+    solves_before = spread()['solves']
+    key('SPACE', True)
+    key('SPACE', True)
+    key('SPACE', False)
+    wait_for(lambda: sum(abs(a - b) for a, b in zip(before, filter_crop())) > 10000,
+             label='Space renders the filter overlay')
+    for letter in 'FILTER':
+        tap(letter)
+    tap('SPACE')
+    for letter in 'TARGET':
+        tap(letter)
+    wait_for(lambda: not filter_matches(titles[2]), label='literal Space excludes unspaced title')
+    tap('BACKSLASH')
+    wait_for(lambda: not filter_matches(titles[1]), label='literal Backslash excludes unslashed title')
+    check(filter_matches(titles[0]) and spread()['solves'] == solves_before,
+          'Space opens filter without typing its repeat; Space and Backslash edit the query without gathering')
+    tap('ENTER')
+    check(hints()['active'] and filter_matches(titles[0]) and not filter_matches(titles[1]),
+          'Return commits the query in Window Mode')
+    tap('ESC')
+    wait_for(lambda: not hints()['active'] and all(filter_matches(t) for t in titles),
+             label='escaping clears the committed filter')
+    for title in titles:
+        ipc('window-rules/close-view', {'id': view(title)['id']})
+        wait_for(lambda: view(title) is None, label=f'{title} closed')
+
 def widget_snapshot(identifier):
     widget = next(w for w in ipc('scottland/widgets')['widgets'] if int(w['id']) == identifier)
     rendered = next(v for v in views() if v['id'] == widget['widget_view'])
@@ -185,8 +229,30 @@ try:
           not hints()['active'] and spread()['solves'] == before_chord,
           'GA-2 quick Alt+Space reaches the app without entering Window mode or gathering',
           {'events': key_events('GatherChord'), 'spread': spread(), 'hints_active': hints()['active']})
+    tap('SPACE')
+    tap('BACKSLASH')
+    wait_for(lambda: any(e['key'] == 'backslash' for e in key_events('GatherChord')),
+             label='plain Backslash app delivery')
+    check([e['key'] for e in key_events('GatherChord')][-2:] == ['space', 'backslash'] and
+          not hints()['active'] and spread()['solves'] == before_chord,
+          'Space and Backslash outside Window Mode still reach the app')
+
+    hold()
+    center_before = view('GatherChord')['geometry']
+    solves_before = spread()['solves']
+    tap('BACKSLASH')
+    empty_gather = wait_for(lambda: (lambda state: state['last'] if
+        state['solves'] >= solves_before + len(outputs) and not state['running'] else None)(spread()),
+        label='center-only Gather completed')
+    check(empty_gather['purpose'] == 'gather' and
+          any(screen.get('reason') == 'no periphery windows' for screen in empty_gather.get('screens', [])) and
+          view('GatherChord')['geometry'] == center_before,
+          'Backslash dispatches Gather but leaves a center-only window in place', empty_gather)
+    release()
     ipc('window-rules/close-view', {'id': chord})
     wait_for(lambda: view('GatherChord') is None, label='chord fixture to close')
+
+    filter_query_check(output0)
 
     pending = launch('GatherPending')
     place_on_output(pending, output0, .5)
@@ -197,7 +263,7 @@ try:
         raise RuntimeError('GA-3 focused hint fixture is not a single key')
     pending_key = pending_hint.upper()
     before_pending = spread()['solves']
-    key(pending_key, True); key('SPACE', True); key('SPACE', False); key(pending_key, False)
+    key(pending_key, True); key('BACKSLASH', True); key('BACKSLASH', False); key(pending_key, False)
     wait_for(lambda: (lambda state: state if state['solves'] >= before_pending + len(outputs) and
         not state['running'] and state['last'].get('purpose') == 'gather' else None)(spread()),
         timeout=10, label='pending-hint Gather completion')
@@ -247,7 +313,7 @@ try:
     before_center0, before_center1 = view('GatherCenter'), view('GatherOtherCenter')
     before_widget = widget_snapshot(widget)
     before_gather = spread()['solves']
-    tap('SPACE')
+    tap('BACKSLASH')
     wait_for(lambda: (lambda state: state if state['solves'] >= before_gather + len(outputs) and
         not state['running'] and state['last'].get('purpose') == 'gather' else None)(spread()),
         timeout=10, label='two-output Gather completion')
@@ -268,13 +334,13 @@ try:
           {'screen_moves': {output0['name']: sorted(moves0), output1['name']: sorted(moves1)},
            'expected': {'output0': sorted((left, right)), 'output1': other}})
     after_left, after_right, after_other = view('GatherLeft'), view('GatherRight'), view('GatherOther')
-    check(hints()['active'], 'Space gathers without leaving Window mode')
+    check(hints()['active'], 'Backslash gathers without leaving Window mode')
     check(before_left['zone'] == 'continuous' and before_right['zone'] == 'continuous' and
           before_other['zone'] == 'continuous' and
           after_left['applied_scale'] > before_left['applied_scale'] + .05 and
           after_right['applied_scale'] > before_right['applied_scale'] + .05 and
           after_other['applied_scale'] > before_other['applied_scale'] + .05,
-          'Space gathers periphery windows on both sides and both outputs toward their borders',
+          'Backslash gathers periphery windows on both sides and both outputs toward their borders',
           {'before': [before_left, before_right, before_other],
            'after': [after_left, after_right, after_other]})
     after_center0, after_center1 = view('GatherCenter'), view('GatherOtherCenter')
@@ -290,16 +356,16 @@ try:
           {'before': before_widget, 'after': after_widget})
 
     solves_before_modified = spread()['solves']
-    key('LEFTCTRL', True); tap('SPACE'); key('LEFTCTRL', False)
-    check(spread()['solves'] == solves_before_modified, 'modified Space is consumed without gathering')
+    key('LEFTCTRL', True); tap('BACKSLASH'); key('LEFTCTRL', False)
+    check(spread()['solves'] == solves_before_modified, 'modified Backslash is consumed without gathering')
     solves_before_repeat = spread()['solves']
-    key('SPACE', True)
+    key('BACKSLASH', True)
     wait_for(lambda: (lambda state: state if state['solves'] >= solves_before_repeat + len(outputs) and
-        not state['running'] else None)(spread()), timeout=10, label='held-Space Gather completion')
-    key('SPACE', True)
+        not state['running'] else None)(spread()), timeout=10, label='held-Backslash Gather completion')
+    key('BACKSLASH', True)
     check(spread()['solves'] == solves_before_repeat + len(outputs),
-          'GA-1 held Space auto-repeat gathers only once')
-    key('SPACE', False)
+          'GA-1 held Backslash auto-repeat gathers only once')
+    key('BACKSLASH', False)
     release()
 except Exception as error:
     check(False, 'suite exception: ' + repr(error))
@@ -307,7 +373,7 @@ except Exception as error:
     traceback.print_exc()
 finally:
     try:
-        key('SPACE', False); key('LEFTALT', False); key('LEFTCTRL', False)
+        key('BACKSLASH', False); key('LEFTALT', False); key('LEFTCTRL', False)
     except Exception:
         pass
     print(f'{passed} passed, {failed} failed', flush=True)

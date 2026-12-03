@@ -16,3 +16,6 @@ German Neo, and a virtual keyboard absent or interleaving a modifier notificatio
 Neo. The fixture reads the actual event source and symbol, confirms the hold ring, checks
 compositor window frames while the hint is held, and checks that they persist after release.
 Each scenario opens fresh windows. Logs and generated helpers stay under the output directory.
+An additional US scenario uses physical Space to open a filter and matches a window by title,
+then uses physical Backslash to gather an eligible periphery window. Both events come from
+the second keyboard after an Alt tap on the first.

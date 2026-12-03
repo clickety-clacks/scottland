@@ -16,6 +16,7 @@
     wf::option_wrapper_t<wf::keybinding_t> navigate_down{"scottland/navigate_down"};
     std::set<uint32_t> swallowed_keys, alt_keys, held_keys;
     std::set<uint32_t> filter_keys;
+    bool filter_opening_space = false;
     uint32_t alt_pressed_time = 0;
     std::shared_ptr<scottland::windowing::center_switcher_node> filter_preview;
     wf::output_t *filter_output = nullptr;
@@ -2325,6 +2326,7 @@
         }
         if (!down && filter_keys.erase(code))
         {
+            if (code == KEY_SPACE) filter_opening_space = false;
             ev->mode = wf::input_event_processing_mode_t::IGNORE;
             return;
         }
@@ -2399,7 +2401,7 @@
         if (window_keys.active && window_filter.editing)
         {
             ev->mode = wf::input_event_processing_mode_t::IGNORE;
-            if (!down) return;
+            if (!down || (code == KEY_SPACE && filter_opening_space)) return;
             bool first = filter_keys.insert(code).second;
             if (!first && (code == KEY_ESC || code == KEY_ENTER || code == KEY_KPENTER)) return;
             window_keys.interrupt();
@@ -2464,7 +2466,7 @@
         if (!window_keys.hold_waiting()) cancel_hold_ring(true); // another key ended the hold
         if (arrow_key(code)) { press_arrow(code, keyboard, first); return; }
         if (!first) return;
-        if (code == KEY_SPACE)
+        if (code == KEY_BACKSLASH)
         {
             uint32_t blockers = modifier_mask(keyboard->keymap, "CTRL SHIFT SUPER");
             if (!(keyboard->modifiers.depressed & blockers)) gather_screens();
@@ -2477,11 +2479,15 @@
             if (alt_keys.empty()) capture_chord = false;
             alt_bypassed = true; // this canceled Alt chord must not start a new latch on release
         }
-        else if (code == KEY_ENTER || code == KEY_KPENTER)
+        else if (code == KEY_SPACE || code == KEY_ENTER || code == KEY_KPENTER)
         {
+            if (code == KEY_SPACE &&
+                (keyboard->modifiers.depressed & modifier_mask(keyboard->keymap, "CTRL SHIFT SUPER")))
+                return;
             window_filter.open();
-            // The Enter that opened the editor is still physically down. Keep its
-            // autorepeat from immediately committing the new empty query.
+            // The opening press is still down. Its repeats must neither insert
+            // a leading space nor immediately commit the new empty query.
+            if (code == KEY_SPACE) filter_opening_space = true;
             filter_keys.insert(code);
             swallowed_keys.erase(code);
             update_window_filter();

@@ -297,9 +297,8 @@ def settle(identifiers, timeout=12):
     raise RuntimeError("views did not settle: " + repr(tuple(signature(i) for i in identifiers)))
 
 
-def press_space():
-    key("SPACE", True)
-    key("SPACE", False)
+def press_gather():
+    tap("BACKSLASH")
 
 
 def cycle_one_zone(identifier):
@@ -399,7 +398,7 @@ try:
     begin_window_mode()
     solve_before = spread_state()["solves"]
     event_count = len(events("GatherCenter"))
-    press_space()
+    tap("SPACE")
     time.sleep(0.05)
     claimed = events("GatherCenter")[event_count:]
     check(spread_state()["solves"] == solve_before and hints()["active"] and
@@ -408,7 +407,7 @@ try:
     end_window_mode()
     ipc("scottland/key-layer", {"action": "clear", "window": ids["GatherCenter"]})
 
-    # GA1/GA5/GA6: a physical Space gathers both outputs once, keeps hint mode active, consumes
+    # GA1/GA5/GA6: a physical Backslash gathers both outputs once, keeps hint mode active, consumes
     # the key, moves only periphery residents on their own sides, and preserves focus/selection.
     focus(ids["GatherCenter"])
     begin_window_mode()
@@ -420,9 +419,9 @@ try:
                         for t in ("GatherLeft1", "GatherRight1", "GatherLeft2", "GatherRight2")}
     event_count = len(events("GatherCenter"))
     solve_before = spread_state()["solves"]
-    key("SPACE", True)
-    key("SPACE", True)  # stipc repeat: same physical key, no release between presses
-    key("SPACE", False)
+    key("BACKSLASH", True)
+    key("BACKSLASH", True)  # stipc repeat: same physical key, no release between presses
+    key("BACKSLASH", False)
     state = wait_solves(solve_before + len(outs))
     settle(list(ids.values()))
     periphery_after = {t: (inner_distance(ids[t]), layout(ids[t])["applied_scale"], local_geometry(ids[t]))
@@ -431,7 +430,7 @@ try:
         periphery_after[t][0] <= periphery_before[t][0] + 2 for t in periphery_before)
     grew_or_kept = all(periphery_after[t][1] >= periphery_before[t][1] - 0.01 for t in periphery_before)
     check(state["solves"] == solve_before + len(outs) and state["last"].get("purpose") == "gather",
-          "GA1: one physical Space schedules one gather per output despite repeat")
+          "GA1: one physical Backslash schedules one gather per output despite repeat")
     check(moved_and_kept_side and grew_or_kept,
           "GA5: both sides on both outputs move inward without crossing zones and do not shrink",
           periphery_after)
@@ -441,14 +440,14 @@ try:
           ipc("window-rules/get-focused-view").get("info", {}).get("id") == focus_before,
           "GA1/GA6: the press is consumed, Window mode stays active, focus and selection stay put")
     check(len(events("GatherCenter")) == event_count,
-          "GA1: unclaimed Space in Window mode does not reach the focused client")
+          "GA1: unclaimed Backslash in Window mode does not reach the focused client")
     for modifier in ("LEFTCTRL", "LEFTSHIFT", "LEFTMETA"):
         solve_before = spread_state()["solves"]
         key(modifier, True)
-        press_space()
+        press_gather()
         key(modifier, False)
         check(spread_state()["solves"] == solve_before and hints()["active"],
-              f"GA1: modified Space ({modifier}) does not gather")
+              f"GA1: modified Backslash ({modifier}) does not gather")
 
     # GA13: ending Window mode and cancelling its hints leaves the committed geometry in place.
     gathered_signatures = {t: signature(ids[t]) for t in periphery_before}
@@ -476,7 +475,7 @@ try:
           "GA14: cycling back restores the position and scale committed by Gather",
           {"gathered": gathered_position, "returned": returned})
 
-    # GA3: pressing Space while a focused hint waits for release completes that tap first, then
+    # GA3: pressing Backslash while a focused hint waits for release completes that tap first, then
     # gathers the newly periphery window. If the pending tap were skipped, this center stays put.
     focus(ids["GatherCenter"])
     begin_window_mode()
@@ -488,8 +487,8 @@ try:
     time.sleep(0.20)  # deliberately shorter than the 650 ms hint-hold threshold
     ipc("scottland/spread-state", {"slow": True})
     solve_before = spread_state()["solves"]
-    key("SPACE", True)
-    key("SPACE", False)
+    key("BACKSLASH", True)
+    key("BACKSLASH", False)
     key(text[-1].upper(), False)
     first_screen = wait_solve_record(solve_before + 1)
     first_moves = first_screen.get("moves", [])
@@ -531,7 +530,7 @@ try:
     center_obstacle_before = signature(ids["GatherCenter"])
     begin_window_mode()
     solve_before = spread_state()["solves"]
-    press_space()
+    press_gather()
     state = wait_solves(solve_before + len(outs))
     settle([ids["GatherCenter"], pair])
     pair_distance_after = inner_distance(pair)
@@ -549,7 +548,7 @@ try:
     begin_window_mode()
     ensure_selected(ids["GatherCenter"])
     solve_before = spread_state()["solves"]
-    press_space()
+    press_gather()
     wait_for(lambda: spread_state()["running"], what="slow Gather begins")
     type_hint(ids["GatherCenter"], hold=0.01)  # short real hold queues Solo while Gather is active
     queued = spread_state()
@@ -568,7 +567,7 @@ try:
     solo_active = spread_state()
     check(solo_active["running"] and solo_active["solves"] == solve_before,
           "GA16 fixture: Solo is active before Gather is requested")
-    press_space()  # queue Gather while Solo is still running
+    press_gather()  # queue Gather while Solo is still running
     state = wait_solves(solve_before + len(outs) + 1, timeout=90)
     check(state["solves"] == solve_before + len(outs) + 1 and state["last"].get("purpose") == "gather",
           "GA16: Solo finishes before queued Gather")
