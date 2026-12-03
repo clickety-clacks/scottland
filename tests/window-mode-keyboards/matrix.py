@@ -181,7 +181,74 @@ def scenario(action, alt_mode, virtual_map):
                                  for v in views()), 5, f'{label}: fixture windows closed')
 
 
+def filter_and_gather():
+    """Check Space and Backslash through libinput in the US guest session."""
+    titles = ('FilterFirst', 'FilterOther')
+    clients = []
+
+    def tap(device, code, symbol=None):
+        start = trace.stat().st_size
+        key(device, code, True)
+        key(device, code, False)
+        if symbol:
+            for edge in (1, 0):
+                need(lambda: observed_key(start, code, device + 1, edge, symbol),
+                     3, f'{symbol} edge {edge} on guest keyboard {device + 1}')
+
+    def layout(title):
+        return next(row for row in ipc('scottland/layout-state')['views'] if row['title'] == title)
+
+    try:
+        screen = outputs()[0]['geometry']
+        for title, fraction in zip(titles, (.5, .86)):
+            clients.append(subprocess.Popen([sys.executable, '-c', GTK_APP, title],
+                                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
+            item = need(lambda: next((v for v in views() if v.get('title') == title
+                                      and v.get('mapped')), None), 12, f'map {title}')
+            x = round(screen['width'] * fraction) - 200
+            y = screen['height'] // 2 - 150
+            ipc('window-rules/configure-view', {'id': item['id'], 'geometry': {
+                'x': x, 'y': y, 'width': 400, 'height': 300}})
+            need(lambda: geometry(item['id']) == (x, y, 400, 300), 5, f'place {title}')
+        center, resident = (layout(title)['id'] for title in titles)
+        need(lambda: layout(titles[0])['zone'] == 'center'
+             and layout(titles[1])['zone'] == 'continuous', 5, 'center and periphery fixture')
+        ipc('window-rules/focus-view', {'id': center})
+        need(lambda: focused() == center, 3, 'focus center fixture')
+        tap(0, ecodes.KEY_LEFTALT, 'Alt_L')
+        need(lambda: display_hint(center), 5, 'Alt tap shows Window Mode')
+        tap(1, ecodes.KEY_SPACE, 'space')
+        for character in 'FIRST':
+            tap(1, ecodes.ecodes['KEY_' + character])
+        need(lambda: layout(titles[0])['opacity'] > 0 and layout(titles[1])['opacity'] == 0,
+             5, 'physical Space opens filter and the query hides the nonmatch')
+        tap(1, ecodes.KEY_ESC)
+        need(lambda: layout(titles[1])['opacity'] > 0 and display_hint(resident),
+             5, 'Escape clears filter and keeps Window Mode')
+        before = stable(center, resident)
+        tap(1, ecodes.KEY_BACKSLASH, 'backslash')
+        need(lambda: geometry(resident)[0] < before[resident][0], 5,
+             'physical Backslash gathers the right periphery window toward center')
+        assert geometry(center) == before[center] and display_hint(center)
+        print(f'PASS physical Space filter and Backslash Gather: {before} -> {stable(center, resident)}',
+              flush=True)
+    finally:
+        for child in clients:
+            child.terminate()
+            child.wait(timeout=5)
+        if ipc('scottland/hints')['active']:
+            tap(0, ecodes.KEY_ESC)
+
+
 failures = 0
+case_count = 12
+if not mixed:
+    case_count += 1
+    try:
+        filter_and_gather()
+    except (Abort, AssertionError) as error:
+        failures += 1
+        print(f'FAIL {error}', flush=True)
 for virtual_map in ('absent', 'us', 'neo'):
     for action in ('Pair', 'Solo'):
         for alt_mode in ('held', 'tapped'):
@@ -190,5 +257,5 @@ for virtual_map in ('absent', 'us', 'neo'):
             except (Abort, AssertionError) as error:
                 failures += 1
                 print(f'FAIL {error}', flush=True)
-print(f'{12 - failures} scenarios passed, {failures} failed', flush=True)
+print(f'{case_count - failures} scenarios passed, {failures} failed', flush=True)
 sys.exit(bool(failures))
