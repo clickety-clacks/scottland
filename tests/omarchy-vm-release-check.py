@@ -214,7 +214,10 @@ def execute(args):
             if channel == 'gooarchy-signed-repo':
                 rows = rows['archives']
             for row in rows:
-                if row['archive_sha256'] not in cm['files'].values() or row['signature_sha256'] not in cm['files'].values():
+                signature = row.get('signature_sha256')
+                if row['archive_sha256'] not in cm['files'].values() or (
+                    signature is not None and signature not in cm['files'].values()
+                ) or (channel == 'gooarchy-signed-repo' and signature is None):
                     raise ValueError('unbound channel archive/signature: ' + channel)
         if any(cm[key] not in cm['packages'] for key in ('core_package', 'adapter_package')):
             raise ValueError('candidate package list must contain the core and adapter inputs')
