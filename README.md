@@ -6,6 +6,10 @@ shrinking toward the sides and settling into the edges as small live widgets, so
 ever lost and nothing barges in on you. When something needs you it glows, and you go to it
 when you are ready.
 
+**[Install Scottland on Omarchy](#install-and-upgrade-on-omarchy)** from the signed Gooarchy
+package repository. Omarchy’s shell plugin installer expects a plugin manifest and reports
+“Missing manifest.json” if you paste the Scottland GitHub URL into it.
+
 ![One window takes the center of the screen while the others shrink away to the sides](docs/media/hero.webp)
 
 Want to see more? Watch [What If Desktops Were Fun Again? Meet Scottland for Omarchy](https://youtu.be/U5iN1Ysjg0s).
@@ -142,6 +146,10 @@ it first, scale it second, and resize it only when you ask.
 
 ## Install and upgrade on Omarchy
 
+Scottland is a desktop. Omarchy’s **Install Plugin** menu and `omarchy plugin install` expect
+an Omarchy shell plugin. Pasting the Scottland GitHub URL there gives “Missing manifest.json.”
+Use the signed packages below.
+
 **On Omarchy, Scottland is two packages and you need both:**
 
 - `scottland` is the desktop itself.
@@ -170,29 +178,46 @@ includes the matched packages
 requires the matching core version. The associated `gooarchy-flavorings` package
 is 0.2.2-1.
 
-1. Follow Gooarchy's canonical instructions for enrolling its signed
-   repository and verifying its signing-key fingerprint in the
-   [Gooarchy README](https://github.com/clickety-clacks/gooarchy/blob/main/README.md#enroll-and-trust-gooarchy-on-stock-omarchy).
-   Gooarchy maintains the repository URL and key trust procedure; use its
-   instructions rather than duplicating them here.
-2. After enrolling Gooarchy and following its [supported Omarchy system update
-   guidance](https://github.com/clickety-clacks/gooarchy/blob/main/README.md#refresh-the-system-through-omarchy),
-   install the signed Scottland core, Omarchy adapter, and Gooarchy Flavorings
-   together in one package-only transaction. Inspect the complete proposed
-   transaction before accepting it:
+1. Download Gooarchy’s public signing key and display its fingerprint:
+
+   ```sh
+   curl --fail --location --output gooarchy.asc \
+     https://raw.githubusercontent.com/clickety-clacks/gooarchy/85d94e7d426fe96b169a217805511080f6ad7b4b/packaging/keys/gooarchy.asc
+   gpg --show-keys --with-fingerprint gooarchy.asc
+   ```
+
+   Once the fingerprint matches `F56B 5368 815D 6C60 7C41 265A 69FC C98C 28CD 08EC`,
+   add and locally sign the key:
+
+   ```sh
+   sudo pacman-key --add gooarchy.asc
+   sudo pacman-key --lsign-key F56B5368815D6C607C41265A69FCC98C28CD08EC
+   ```
+2. Open `/etc/pacman.conf` with `sudoedit` and add this section if it is not already present:
+
+   ```ini
+   [gooarchy]
+   Server = https://gooarchy.com
+   SigLevel = PackageRequired DatabaseOptional
+   ```
+3. Update Omarchy before installing Scottland. Use this command for future full-system upgrades too:
+
+   ```sh
+   omarchy update
+   ```
+4. Install the desktop, adapter and matching themes together. Review the proposed transaction before accepting it.
 
    ```sh
    sudo pacman -S scottland scottland-omarchy gooarchy-flavorings
-   ```
-3. Verify the installed package versions:
-
-   ```sh
    pacman -Q scottland scottland-omarchy gooarchy-flavorings
    ```
+5. Set up the adapter as your normal user:
 
-For later full-system upgrades, follow Gooarchy's [supported Omarchy system
-update guidance](https://github.com/clickety-clacks/gooarchy/blob/main/README.md#refresh-the-system-through-omarchy).
-To add these packages later, use the package-only transaction above.
+   ```sh
+   scottland-omarchy-setup
+   ```
+6. Save your work, then select **Scottland** in **Omarchy menu > System > Switch Desktop**.
+   You can also open the switch dialog with `scottland-switch`. Switching closes the current desktop and its windows.
 
 A package upgrade does not replace code already loaded by a running Wayfire
 session. Enter a new Scottland session to use the new package, or use
