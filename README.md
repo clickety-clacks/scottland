@@ -179,7 +179,8 @@ includes the matched packages
 `scottland` and `scottland-omarchy` (0.4.16-1 as of 2026-12-03). The adapter
 requires the matching core version. The associated `gooarchy-flavorings` package
 is 0.2.2-1. The repository currently publishes Scottland core (`scottland`) for
-x86_64 only.
+x86_64 only. These signed packages cannot install Scottland on ARM Omarchy/Asahi
+systems.
 
 1. Download Gooarchy’s public signing key and display its fingerprint:
 
@@ -209,9 +210,10 @@ x86_64 only.
    omarchy update
    ```
 
-   **Known issue:** Omarchy 4.5.0 can fail this update because of an upstream
-   titlebars package conflict ([issue #17705](https://github.com/omacom/omarchy/issues/17705)).
-   Stop here if `omarchy update` fails; continue with the package steps only after it succeeds.
+   **Known issue for Omarchy 4.5.0-3:** the updater can fail because of an incompatible
+   titlebars package ([upstream issue #17705](https://github.com/omacom/omarchy/issues/17705));
+   Omarchy marks it fixed for 4.6.0. If `omarchy update` fails, stop here and continue only
+   after it succeeds.
 
 4. Once the Omarchy update succeeds, install the desktop, adapter and matching themes together.
    Review the proposed transaction before accepting it.
