@@ -9,8 +9,10 @@ import re
 import select
 import shlex
 import subprocess
+import struct
 import sys
 import time
+import zlib
 
 ROOT = Path('/home/omarchy/release')
 
@@ -25,6 +27,117 @@ def output(command):
 
 def sha(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def terminal_arguments(arguments, setup):
+    """Wrap only the setup command, after xdg-terminal-exec's option prefix."""
+    command_at = 0
+    while command_at < len(arguments) and arguments[command_at].startswith('-'):
+        option = arguments[command_at]
+        command_at += 1
+        if option in ('--', '-e'):
+            break
+    command = arguments[command_at:]
+    if not command or Path(command[0]).name not in ('bash', 'sh'):
+        return arguments
+    script_at = 1
+    while script_at < len(command) and command[script_at].startswith('-'):
+        option = command[script_at]
+        script_at += 1
+        if option in ('-c', '--command'):
+            return arguments
+        if option == '--':
+            break
+    if script_at == len(command) or Path(command[script_at]).resolve() != setup.resolve():
+        return arguments
+    return [*arguments[:command_at], '/usr/bin/python3', str(ROOT / 'guest.py'),
+            '--terminal', *command]
+
+
+def terminal_dispatch(arguments):
+    setup = Path.home() / '.config/omarchy/plugins/scottland.install/omarchy/install/setup.sh'
+    forwarded = terminal_arguments(arguments, setup)
+    with (ROOT / 'terminal-invocations.jsonl').open('a') as stream:
+        stream.write(json.dumps({'argv': arguments, 'setup_wrapped': forwarded != arguments}) + '\n')
+    os.execv('/usr/bin/xdg-terminal-exec', ['xdg-terminal-exec', *forwarded])
+
+
+PROOF_GREEN = bytes((40, 180, 90))
+PROOF_PURPLE = bytes((180, 40, 160))
+PROOF_PIXELS = re.compile(b'(?:' + re.escape(PROOF_GREEN) + b'){8,}(?:' +
+                          re.escape(PROOF_PURPLE) + b'){8,}(?:' + re.escape(PROOF_GREEN) + b'){8,}')
+
+
+def png_rows(data):
+    """Read grim's 8-bit RGB/RGBA captures without guest image dependencies."""
+    if data[:8] != b'\x89PNG\r\n\x1a\n':
+        raise ValueError('capture is not PNG')
+    offset, encoded = 8, bytearray()
+    while offset < len(data):
+        length = struct.unpack('>I', data[offset:offset + 4])[0]
+        kind = data[offset + 4:offset + 8]
+        chunk = data[offset + 8:offset + 8 + length]
+        if kind == b'IHDR':
+            width, height, depth, color, compression, filtering, interlace = struct.unpack('>IIBBBBB', chunk)
+            if depth != 8 or color not in (2, 6) or compression or filtering or interlace:
+                raise ValueError('capture must be a noninterlaced 8-bit RGB or RGBA PNG')
+        if kind == b'IDAT':
+            encoded.extend(chunk)
+        offset += length + 12
+    channels = 3 if color == 2 else 4
+    pixels = zlib.decompress(encoded)
+    stride, previous = width * channels, bytearray(width * channels)
+    for y in range(height):
+        start = y * (stride + 1)
+        mode, row = pixels[start], bytearray(pixels[start + 1:start + 1 + stride])
+        for x in range(stride):
+            left = row[x - channels] if x >= channels else 0
+            up = previous[x]
+            corner = previous[x - channels] if x >= channels else 0
+            if mode == 1:
+                predictor = left
+            elif mode == 2:
+                predictor = up
+            elif mode == 3:
+                predictor = (left + up) // 2
+            elif mode == 4:
+                guess = left + up - corner
+                predictor = min((left, up, corner), key=lambda value: abs(guess - value))
+            elif mode == 0:
+                predictor = 0
+            else:
+                raise ValueError('unknown PNG row filter')
+            row[x] = (row[x] + predictor) & 255
+        previous = row
+        if channels == 4:
+            row = b''.join(row[x:x + 3] if row[x + 3] == 255 else b'\0\0\0'
+                           for x in range(0, stride, channels))
+        yield y, bytes(row)
+
+
+def rendered_proof(data):
+    for y, row in png_rows(data):
+        match = PROOF_PIXELS.search(row)
+        if match:
+            return {'x': match.start() // 3, 'y': y,
+                    'colors': ['28b45a', 'b428a0', '28b45a'],
+                    'capture_sha256': hashlib.sha256(data).hexdigest()}
+    return None
+
+
+def wait_for_rendered_capture(capture, deadline, clock=time.monotonic, pause=time.sleep):
+    last = 'no captured frame'
+    while clock() < deadline:
+        data = capture()
+        marker = rendered_proof(data)
+        if marker:
+            if clock() <= deadline:
+                return marker
+            last = 'rendered proof arrived after the observation deadline'
+            break
+        last = 'proof color pattern absent from captured pixels'
+        pause(.25)
+    raise ValueError('Scottland proof window was not visibly rendered: ' + last)
 
 
 def consent(command, name):
@@ -119,11 +232,10 @@ if any(a.startswith('-') and 'U' in a for a in args):
  with open('/home/omarchy/release/pacman.jsonl','a') as log:log.write(json.dumps({'args':args,'LocalFileSigLevel':setting,'archive_sha256':archives})+'\\n')
 os.execv('/usr/bin/pacman',['pacman',*args])
 '''
-    terminal = '''#!/bin/bash
-# Preserve the actual visible terminal; only its child gets consent automation.
-exec /usr/bin/xdg-terminal-exec "${@:1:1}" /usr/bin/python3 /home/omarchy/release/guest.py --terminal "${@:2}"
+    terminal = '''#!/usr/bin/python3
+import os,sys
+os.execv('/usr/bin/python3',['python3','/home/omarchy/release/guest.py','--xdg-terminal',*sys.argv[1:]])
 '''
-    # Service.qml passes --app-id=... as one argument, followed by bash and setup.sh.
     for name, body in [('curl', curl), ('pacman', pacman), ('xdg-terminal-exec', terminal)]:
         path = ROOT / name
         path.write_text(body)
@@ -336,18 +448,23 @@ def main(route):
                                   wayfire_pid=int(pids[0]), desktop='Scottland:Wayfire:wlroots')
                     subprocess.Popen(['scottland-exec', '--', 'foot', '--app-id=scottland.release.proof',
                                       '--title=Scottland install proof', 'sh', '-c',
-                                      'printf "Scottland release installation verified\\n"; sleep 90'],
+                                      'printf "\\033[48;2;40;180;90m          \\033[48;2;180;40;160m          '
+                                      '\\033[48;2;40;180;90m          \\033[0m\\nScottland release installation verified\\n"; sleep 90'],
                                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                     rendered = time.monotonic() + 30
                     while time.monotonic() < rendered:
                         views = subprocess.run(['scottland-ctl', 'windows'], capture_output=True, text=True)
                         if views.returncode == 0 and 'scottland.release.proof' in views.stdout:
-                            result['rendered_test_window'] = views.stdout
+                            result['mapped_test_window'] = views.stdout
                             break
                         time.sleep(.5)
                     else:
                         raise ValueError('Scottland did not map the desktop render-proof window')
-                    run(['scottland-exec', '--', 'grim', str(ROOT / 'desktop.png')])
+                    def capture():
+                        run(['scottland-exec', '--', 'grim', str(ROOT / 'desktop.png')],
+                            timeout=max(0, rendered - time.monotonic()))
+                        return (ROOT / 'desktop.png').read_bytes()
+                    result['rendered_capture'] = wait_for_rendered_capture(capture, rendered)
                     result['status'] = 'pass'
                     return
             time.sleep(.5)
@@ -363,6 +480,9 @@ def main(route):
 
 
 if __name__ == '__main__':
+    if sys.argv[1] == '--xdg-terminal':
+        terminal_dispatch(sys.argv[2:])
+        raise SystemExit('terminal exec unexpectedly returned')
     if sys.argv[1] == '--terminal':
         os.environ.update(PATH='/usr/local/bin:/usr/bin:/bin', OMARCHY_PATH='/usr/share/omarchy')
         status, events = consent(sys.argv[2:], 'terminal')

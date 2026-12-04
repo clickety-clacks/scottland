@@ -256,23 +256,27 @@ def execute(args):
                         raw = guest.ssh("cat /home/omarchy/release/result.json", capture_output=True).stdout
                         evidence = json.loads(raw)
                         row.update(evidence)
-                        for name in ('terminal.transcript', 'downloads.jsonl', 'pacman.jsonl'):
+                        for name in ('terminal.transcript', 'terminal-invocations.jsonl', 'downloads.jsonl', 'pacman.jsonl'):
                             audit = guest.ssh(f'if test -f /home/omarchy/release/{name}; then cat /home/omarchy/release/{name}; fi', capture_output=True).stdout
                             if audit:
                                 target = out / f'{route}-{name}'
                                 target.write_bytes(audit)
                                 row[name + '_sha256'] = digest(target)
+                        shot = guest.ssh('if test -f /home/omarchy/release/desktop.png; then cat /home/omarchy/release/desktop.png; fi',
+                                         capture_output=True).stdout
+                        if shot:
+                            (out / f"{route}.png").write_bytes(shot)
+                            row["screenshot_sha256"] = digest(out / f"{route}.png")
+                            desktop = {key: row.get(key) for key in ('desktop', 'mapped_plugin_sha256',
+                                       'mapped_plugin_paths', 'wayfire_pid', 'screenshot_sha256', 'rendered_capture')}
+                            path = out / f'{route}-desktop.json'
+                            path.write_text(json.dumps(desktop, indent=2) + '\n')
+                            row['desktop_evidence_sha256'] = digest(path)
                         if evidence["status"] != "pass":
                             raise RuntimeError(evidence.get("error", "guest route failed"))
+                        if not shot or evidence.get('rendered_capture', {}).get('capture_sha256') != row['screenshot_sha256']:
+                            raise RuntimeError('final screenshot lacks matching rendered proof pixels')
                         row["status"] = "pass"
-                        shot = guest.ssh("cat /home/omarchy/release/desktop.png", capture_output=True).stdout
-                        (out / f"{route}.png").write_bytes(shot)
-                        row["screenshot_sha256"] = digest(out / f"{route}.png")
-                        desktop = {key: row[key] for key in ('desktop', 'mapped_plugin_sha256',
-                                   'mapped_plugin_paths', 'wayfire_pid', 'screenshot_sha256')}
-                        path = out / f'{route}-desktop.json'
-                        path.write_text(json.dumps(desktop, indent=2) + '\n')
-                        row['desktop_evidence_sha256'] = digest(path)
                 except Exception as error:
                     row.update(status="fail", error=str(error))
                 finally:

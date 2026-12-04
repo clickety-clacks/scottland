@@ -3,9 +3,11 @@
 import importlib.util
 import json
 from pathlib import Path
+import struct
 import tempfile
 import unittest
 from unittest.mock import patch, Mock
+import zlib
 
 spec = importlib.util.spec_from_file_location('vm_release', Path(__file__).with_name('omarchy-vm-release-check.py'))
 vm = importlib.util.module_from_spec(spec)
@@ -16,6 +18,103 @@ guest_spec.loader.exec_module(guest)
 
 
 class ContractTests(unittest.TestCase):
+    def test_setup_terminal_preserves_options_and_execution_separators(self):
+        setup = Path('/tmp/plugin fixture/omarchy/install/setup.sh')
+        for prefix in (['--app-id=org.omarchy.terminal'],
+                       ['--app-id=org.omarchy.terminal', '-e'],
+                       ['--title=Setup guide', '--dir=/tmp/a directory', '--'], []):
+            for command in (['bash', str(setup)], ['bash', '-eu', '--', str(setup), 'argument with spaces']):
+                actual = guest.terminal_arguments(prefix + command, setup)
+                driver = ['/usr/bin/python3', str(guest.ROOT / 'guest.py'), '--terminal']
+                self.assertEqual(actual, prefix + driver + command)
+                self.assertEqual(actual[actual.index('--terminal') + 1], 'bash')
+
+    def test_unrelated_terminal_calls_are_forwarded_unchanged(self):
+        setup = Path('/tmp/plugin fixture/omarchy/install/setup.sh')
+        for argv in ([], ['-e', 'htop'], ['--app-id=other', '--', 'bash', '/tmp/other/setup.sh'],
+                     ['--title=Unrelated', 'bash', '-c', str(setup)], ['--hold']):
+            self.assertEqual(guest.terminal_arguments(argv, setup), argv)
+
+    def test_unrelated_terminal_dispatch_does_not_write_setup_result(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            argv = ['-e', 'htop']
+            with patch.object(guest, 'ROOT', root), patch.object(guest.os, 'execv') as execute:
+                guest.terminal_dispatch(argv)
+            execute.assert_called_once_with('/usr/bin/xdg-terminal-exec', ['xdg-terminal-exec', *argv])
+            self.assertFalse((root / 'terminal.result.json').exists())
+            self.assertEqual(json.loads((root / 'terminal-invocations.jsonl').read_text()),
+                             {'argv': argv, 'setup_wrapped': False})
+
+    @staticmethod
+    def png(rows, channels=3, filters=None):
+        width, height = len(rows[0]) // channels, len(rows)
+        def chunk(kind, data):
+            body = kind + data
+            return struct.pack('>I', len(data)) + body + struct.pack('>I', zlib.crc32(body))
+        header = struct.pack('>IIBBBBB', width, height, 8, 2 if channels == 3 else 6, 0, 0, 0)
+        filters = filters or [0] * height
+        raw = b''.join(bytes((mode,)) + row for mode, row in zip(filters, rows))
+        return b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', header) + chunk(b'IDAT', zlib.compress(raw)) + chunk(b'IEND', b'')
+
+    def test_render_proof_requires_adjacent_pattern_in_visible_pixels(self):
+        green, purple = guest.PROOF_GREEN, guest.PROOF_PURPLE
+        black = self.png([bytes(96 * 3)] * 4)
+        notifications_only = self.png([bytes(32 * 3) + b'\x80\xa0\xe0' * 64] * 4)
+        separated_colors = self.png([green * 32, purple * 32, green * 32])
+        for image in (black, notifications_only, separated_colors):
+            self.assertIsNone(guest.rendered_proof(image))
+        marker = self.png([green * 32 + purple * 32 + green * 32])
+        observed = guest.rendered_proof(marker)
+        self.assertEqual((observed['x'], observed['y']), (0, 0))
+        self.assertEqual(observed['capture_sha256'], guest.hashlib.sha256(marker).hexdigest())
+        rgba = b''.join(color + b'\xff' for color in [green] * 32 + [purple] * 32 + [green] * 32)
+        self.assertIsNotNone(guest.rendered_proof(self.png([rgba], channels=4)))
+        transparent = b''.join(color + b'\0' for color in [green] * 32 + [purple] * 32 + [green] * 32)
+        self.assertIsNone(guest.rendered_proof(self.png([transparent], channels=4)))
+
+    def test_grim_png_row_filters_preserve_known_pixels(self):
+        green, purple = guest.PROOF_GREEN, guest.PROOF_PURPLE
+        marker = green * 8 + purple * 8 + green * 8
+        zero = bytes(len(marker))
+        # Literal Sub and Average residuals for these known RGB blocks.
+        sub = green + bytes(21) + bytes((140, 116, 70)) + bytes(21) + bytes((116, 140, 186)) + bytes(21)
+        average = green + bytes((20, 90, 45)) * 7 + bytes((160, 206, 115)) + bytes((90, 20, 80)) * 7 + bytes((206, 160, 10)) + bytes((20, 90, 45)) * 7
+        cases = [([sub], [1], [marker]), ([marker, zero], [0, 2], [marker, marker]),
+                 ([zero, average], [0, 3], [zero, marker]), ([marker, zero], [0, 4], [marker, marker])]
+        for encoded, modes, expected in cases:
+            self.assertEqual([row for _, row in guest.png_rows(self.png(encoded, filters=modes))], expected)
+
+    def test_capture_readiness_waits_for_observable_marker_and_keeps_exact_frame(self):
+        black = self.png([bytes(96 * 3)])
+        marker = self.png([guest.PROOF_GREEN * 32 + guest.PROOF_PURPLE * 32 + guest.PROOF_GREEN * 32])
+        capture = Mock(side_effect=[black, black, marker])
+        now = [0.0]
+        def pause(seconds):
+            now[0] += seconds
+        observed = guest.wait_for_rendered_capture(capture, 1.0, clock=lambda: now[0], pause=pause)
+        self.assertEqual(capture.call_count, 3)
+        self.assertEqual(observed['capture_sha256'], guest.hashlib.sha256(marker).hexdigest())
+
+    def test_black_capture_expires_without_becoming_a_pass(self):
+        black = self.png([bytes(96 * 3)])
+        now = [0.0]
+        def pause(seconds):
+            now[0] += seconds
+        capture = Mock(return_value=black)
+        with self.assertRaisesRegex(ValueError, 'not visibly rendered.*pattern absent'):
+            guest.wait_for_rendered_capture(capture, .5, clock=lambda: now[0], pause=pause)
+        self.assertEqual(capture.call_count, 2)
+
+    def test_late_rendered_capture_does_not_extend_readiness_deadline(self):
+        marker = self.png([guest.PROOF_GREEN * 32 + guest.PROOF_PURPLE * 32 + guest.PROOF_GREEN * 32])
+        now = [0.0]
+        def capture():
+            now[0] = 2.0
+            return marker
+        with self.assertRaisesRegex(ValueError, 'after the observation deadline'):
+            guest.wait_for_rendered_capture(capture, 1.0, clock=lambda: now[0], pause=lambda _: None)
+
     def test_interrupted_guest_start_terminates_its_owned_qemu(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
