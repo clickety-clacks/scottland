@@ -2,7 +2,7 @@
 pkgbase=scottland
 pkgname=(scottland scottland-sunlight scottland-omarchy)
 pkgver=0.4.18
-pkgrel=4
+pkgrel=5
 pkgdesc="Spatial desktop on Wayfire, after Scott Jenson's working-memory concept"
 arch=('x86_64' 'aarch64')
 license=('MIT')
@@ -184,6 +184,10 @@ package_scottland-omarchy() {
   install -Dm755 "$o/libexec/scottland-omarchy-compat" "$pkgdir/usr/lib/scottland/libexec/scottland-omarchy-compat"
   install -Dm644 "$o/supported-series" "$pkgdir/usr/lib/scottland/supported-series"
   install -Dm755 "$o/helper/scottland-session-helper" "$pkgdir/usr/lib/scottland/scottland-session-helper"
+  install -Dm755 "$o/greetd/greeter" "$pkgdir/usr/lib/scottland/greetd/greeter"
+  install -Dm644 "$o/greetd/projection-notice.service" "$pkgdir/usr/lib/systemd/user/scottland-greetd-projection-notice.service"
+  install -dm755 "$pkgdir/usr/lib/systemd/user/graphical-session.target.wants"
+  ln -s ../scottland-greetd-projection-notice.service "$pkgdir/usr/lib/systemd/user/graphical-session.target.wants/"
   install -Dm755 "$o/greetd/session" "$pkgdir/usr/lib/scottland/greetd/session"
   install -Dm755 "$o/greetd/start-greetd" "$pkgdir/usr/lib/scottland/greetd/start-greetd"
   install -Dm644 "$o/greetd/session.conf" "$pkgdir/usr/lib/systemd/system/greetd.service.d/70-scottland-session.conf"

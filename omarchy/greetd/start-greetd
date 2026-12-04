@@ -1,49 +1,77 @@
 #!/usr/bin/python3
-"""Derive a runtime-only greetd configuration from the current stock Omarchy files."""
+"""Keep greetd's stock authentication and project only its launch commands."""
 import os
+import pwd
 import re
 import shutil
+import subprocess
 import sys
+import tempfile
 import tomllib
 from pathlib import Path
 
 GREETD = "/usr/bin/greetd"
 STOCK_CONFIG = Path("/etc/greetd/config.toml")
 STOCK_SPLASH = Path("/usr/share/omarchy/default/splash")
+STOCK_LAUNCH_PATH = STOCK_SPLASH
 RUNTIME = Path("/run/scottland-greetd")
 SELECTION = Path("/var/lib/scottland/greetd-selection")
 SDDM_SELECTION = Path("/etc/sddm.conf.d/zz-scottland.conf")
 
 
-def replace_once(text, old, new):
-    if text.count(old) != 1:
-        raise ValueError(f"expected one Omarchy login entry for {old}")
-    return text.replace(old, new, 1)
+def replace_once(text, pattern, replacement):
+    result, count = re.subn(pattern, lambda match: replacement, text)
+    if count != 1:
+        raise ValueError(f"expected one Omarchy login entry for {pattern}")
+    return result
 
 
-def render(config, splash, runtime):
-    """Change launch paths only, leaving authentication and greeter code intact."""
+def render_config(config, runtime):
     values = tomllib.loads(config)
-    greeter = str(STOCK_SPLASH / "greeter")
-    login = str(STOCK_SPLASH / "login-session")
+    greeter = str(STOCK_LAUNCH_PATH / "greeter")
+    login = str(STOCK_LAUNCH_PATH / "login-session")
     command = values["default_session"]["command"]
-    if not re.fullmatch(re.escape(greeter) + r"( [a-z_][a-z0-9_-]*)?", command):
+    if not re.fullmatch(re.escape(greeter) + r"( [a-z_][a-z0-9_-]*[$]?)?", command):
         raise ValueError("unrecognized Omarchy greeter command")
-    config = replace_once(config, f'"{command}"',
-                          f'"{runtime}/greeter{command[len(greeter):]}"')
+
+    commands = {"default_session": (command, f"{runtime}/greeter{command[len(greeter):]}")}
     if "initial_session" in values:
         if values["initial_session"]["command"] != login:
             raise ValueError("unrecognized Omarchy autologin command")
-        config = replace_once(config, f'"{login}"', f'"{runtime}/session"')
+        commands["initial_session"] = (login, f"{runtime}/session")
+
+    section = None
+    lines = []
+    for line in config.splitlines(keepends=True):
+        table = re.match(r"^\s*\[([^\]]+)\]", line)
+        if table:
+            section = table[1].strip()
+        if section in commands and re.match(r"^\s*command\s*=", line):
+            old, new = commands[section]
+            line = replace_once(line, rf"(['\"])({re.escape(old)})\1", f'"{new}"')
+        lines.append(line)
+    result = "".join(lines)
+    for table, (_, new) in commands.items():
+        values[table]["command"] = new
+    if tomllib.loads(result) != values:
+        raise ValueError("could not preserve the stock greetd configuration")
+    return result
+
+
+def render_greeter(splash, target, session):
+    lua = str(STOCK_LAUNCH_PATH / "greeter.lua")
+    qml = str(STOCK_LAUNCH_PATH / "ui/greeter.qml")
+    login = str(STOCK_LAUNCH_PATH / "login-session")
     return {
-        "config.toml": config,
-        "greeter": replace_once((splash / "greeter").read_text(),
-                                str(STOCK_SPLASH / "greeter.lua"), str(runtime / "greeter.lua")),
-        "greeter.lua": replace_once((splash / "greeter.lua").read_text(),
-                                    str(STOCK_SPLASH / "ui/greeter.qml"),
-                                    str(runtime / "ui/greeter.qml")),
-        "ui/greeter.qml": replace_once((splash / "ui/greeter.qml").read_text(),
-                                      f'["{login}"]', f'["{runtime}/session"]'),
+        "greeter": replace_once((splash / "greeter").read_text(), re.escape(lua),
+                                str(target / "greeter.lua")),
+        "greeter.lua": replace_once((splash / "greeter.lua").read_text(), re.escape(qml),
+                                    str(target / "ui/greeter.qml")),
+        "ui/greeter.qml": replace_once(
+            (splash / "ui/greeter.qml").read_text(),
+            rf"""\[\s*(['"]){re.escape(login)}\1\s*\]""",
+            f'["{session}"]',
+        ),
     }
 
 
@@ -56,37 +84,62 @@ def migrate_selection(selection, sddm):
     return selection.read_text().strip()
 
 
+def greeter(args):
+    selected = SELECTION.read_text().strip() if SELECTION.is_file() else ""
+    if selected.startswith("scottland-"):
+        try:
+            with tempfile.TemporaryDirectory(
+                prefix="scottland-greeter-", dir=os.environ["XDG_RUNTIME_DIR"]
+            ) as temp:
+                target = Path(temp)
+                (target / "ui").mkdir()
+                for path in (STOCK_SPLASH / "ui").iterdir():
+                    if path.name != "greeter.qml":
+                        (target / "ui" / path.name).symlink_to(path)
+                for name, content in render_greeter(STOCK_SPLASH, target, RUNTIME / "session").items():
+                    (target / name).write_text(content)
+                (RUNTIME / "greeter-status/failed").unlink(missing_ok=True)
+                return subprocess.call(["/usr/bin/bash", str(target / "greeter"), *args])
+        except (OSError, ValueError, KeyError) as error:
+            print(f"Scottland: starting the stock greeter: {error}", file=sys.stderr)
+            try:
+                (RUNTIME / "greeter-status/failed").write_text(selected + "\n")
+            except OSError as marker_error:
+                print(f"Scottland: could not record the login failure: {marker_error}", file=sys.stderr)
+    stock = str(STOCK_SPLASH / "greeter")
+    os.execv(stock, [stock, *args])
+
+
 def main():
+    selected = ""
     try:
-        if not migrate_selection(SELECTION, SDDM_SELECTION).startswith("scottland-"):
+        selected = migrate_selection(SELECTION, SDDM_SELECTION)
+        if not selected.startswith("scottland-"):
             os.execv(GREETD, [GREETD])
-        files = render(STOCK_CONFIG.read_text(), STOCK_SPLASH, RUNTIME)
-        files["greeter"] = replace_once(
-            files["greeter"], "#!/bin/bash\n",
-            '#!/bin/bash\nif [[ ! -x /usr/lib/scottland/greetd/start-greetd ]] ||\n'
-            '   [[ $(cat /var/lib/scottland/greetd-selection 2>/dev/null) == hyprland ]]; then\n'
-            '  exec /usr/share/omarchy/default/splash/greeter "$@"\nfi\n',
-        )
         RUNTIME.mkdir(mode=0o755, exist_ok=True)
-        (RUNTIME / "ui").mkdir(mode=0o755, exist_ok=True)
-        for path in (STOCK_SPLASH / "ui").iterdir():
-            if path.name != "greeter.qml":
-                link = RUNTIME / "ui" / path.name
-                link.unlink(missing_ok=True)
-                link.symlink_to(path)
-        for name, contents in files.items():
-            destination = RUNTIME / name
-            destination.write_text(contents)
-            destination.chmod(0o755 if name == "greeter" else 0o644)
-        # Keep this launcher through package removal so a running greetd can
-        # still hand its next authenticated login to the current stock script.
-        shutil.copyfile(Path(__file__).with_name("session"), RUNTIME / "session")
-        (RUNTIME / "session").chmod(0o755)
+        stock_config = STOCK_CONFIG.read_text()
+        config = render_config(stock_config, RUNTIME)
+        greeter_uid = pwd.getpwnam(tomllib.loads(stock_config)["default_session"]["user"]).pw_uid
+        status = RUNTIME / "greeter-status"
+        status.mkdir(mode=0o755, exist_ok=True)
+        os.chown(status, greeter_uid, -1)
+        for name in ("session", "greeter"):
+            shutil.copyfile(Path(__file__).with_name(name), RUNTIME / name)
+            (RUNTIME / name).chmod(0o755)
+        (RUNTIME / "config.toml").write_text(config)
+        (RUNTIME / "config-failed").unlink(missing_ok=True)
     except (OSError, ValueError, KeyError) as error:
         print(f"Scottland: using stock greetd configuration: {error}", file=sys.stderr)
+        if selected.startswith("scottland-"):
+            try:
+                (RUNTIME / "config-failed").write_text(selected + "\n")
+            except OSError as marker_error:
+                print(f"Scottland: could not record the login failure: {marker_error}", file=sys.stderr)
         os.execv(GREETD, [GREETD])
     os.execv(GREETD, [GREETD, "--config", str(RUNTIME / "config.toml")])
 
 
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["--greeter"]:
+        sys.exit(greeter(sys.argv[2:]))
     main()

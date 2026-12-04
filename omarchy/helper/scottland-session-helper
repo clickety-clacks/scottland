@@ -75,7 +75,7 @@ fallback_relogin() {
 }
 
 if [[ ${1:-} == relogin || ${1:-} == fallback-relogin ]]; then
-  [[ $EUID -eq 0 && -z ${PKEXEC_UID:-} && ${2:-} =~ ^[a-z_][a-z0-9_-]*$ ]] || { echo "relogin is internal" >&2; exit 2; }
+  [[ $EUID -eq 0 && -z ${PKEXEC_UID:-} && ${2:-} =~ ^[a-z_][a-z0-9_-]*[$]?$ ]] || { echo "relogin is internal" >&2; exit 2; }
   user_name=$2
   if [[ $1 == fallback-relogin ]]; then
     fallback_relogin

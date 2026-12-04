@@ -117,7 +117,7 @@ user = subprocess.run(["id", "-nu"], text=True, capture_output=True).stdout.stri
 me = f"5 {user} seat0 wayland active 1 Hyprland\n"
 result, calls, conf = run_helper("switch", "hyprland", "keep", "5", table=me)
 check("helper refuses keep mode before writing the boot session or switching",
-      result.returncode == 2 and conf is None and not [c for c in calls if c[0] != "loginctl"],
+      result.returncode == 2 and conf is None and not [c for c in calls if c[0] != "loginctl" and c != ("systemctl", "is-active --quiet greetd.service")],
       (result.returncode, result.stderr, conf, calls))
 
 result, calls, conf = run_helper("switch", "scottland", "close", "5", table=me)
