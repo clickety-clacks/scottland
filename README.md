@@ -127,6 +127,11 @@ for more complete agent harness integration:
   stream for your running coding agents, so the desktop can know which agents are running and
   which are waiting on you.
 
+Put them together and you get Cmd+Tab for agents: hold Super and tap Tab to step through the
+agents that are waiting on you, then let go to land in that agent's window.
+
+![Stepping through the agents that are waiting and landing in one agent's window](docs/media/agent-switch.webp)
+
 ## Why it works this way
 
 Scottland follows a short set of [tenets](docs/tenets.md), and the first one says it all: the
