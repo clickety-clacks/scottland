@@ -151,7 +151,8 @@ it first, scale it second, and resize it only when you ask.
 **Verified public install.** The signed packages are available for x86_64 Omarchy 4.5.
 The no-update archive installer was tested on stock Omarchy 4.5.0-3. A local Scottland
 0.3.0 build runs on Apple Silicon with Omarchy Mac 4.0.2. The public installer and signed
-package repository currently serve x86_64 only.
+package repository currently serve x86_64 only; there is no public signed-package install
+route for ARM Omarchy/Asahi, including official Omarchy 4.5 on ARM.
 
 **Not on the AUR yet.** `yay -S scottland`, `paru -S scottland`, and Omarchy’s AUR menu
 won’t find Scottland. Use one of the install routes below.
@@ -202,8 +203,8 @@ includes the matched packages
 `scottland` and `scottland-omarchy` (0.4.16-1 as of 2026-12-03). The adapter
 requires the matching core version. The associated `gooarchy-flavorings` package
 is 0.2.2-1. The current Omarchy adapter supports Omarchy 4.5 on x86_64. The repository
-publishes Scottland core (`scottland`) for x86_64 only, so it cannot install on ARM Omarchy/Asahi.
-On other Omarchy versions the packages may install, but Scottland will not start.
+publishes Scottland core (`scottland`) for x86_64 only. On other Omarchy versions the packages
+may install, but Scottland will not start.
 
 **GitHub Downloads:** the [Latest release notes](https://github.com/clickety-clacks/scottland/releases/latest)
 and [v0.4.16-rc1 release notes](https://github.com/clickety-clacks/scottland/releases/tag/v0.4.16-rc1)
