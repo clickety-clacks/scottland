@@ -24,6 +24,9 @@ class ContractTests(unittest.TestCase):
             helper = root / 'source/omarchy/install/stock-4.5.sh'
             helper.parent.mkdir(parents=True)
             helper.write_text('exact candidate installer')
+            staged = root / 'candidate/source/omarchy/install/stock-4.5.sh'
+            staged.parent.mkdir(parents=True)
+            staged.write_bytes(helper.read_bytes())
             manifest = {'urls': {raw: 'source/omarchy/install/stock-4.5.sh'},
                         'files': {'source/omarchy/install/stock-4.5.sh': guest.sha(helper)}}
             empty = {'urls': {}, 'files': {}}
