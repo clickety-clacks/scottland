@@ -148,9 +148,10 @@ it first, scale it second, and resize it only when you ask.
 
 ## Install and upgrade on Omarchy
 
-**Supported systems.** Scottland supports Omarchy 4.5 on x86_64. The archive installer
-was tested on stock Omarchy 4.5.0-3. Apple Silicon/aarch64 is unsupported, including
-official Omarchy 4.5 for ARM and legacy Omarchy Mac 4.0.x.
+**Verified public install.** The signed packages are available for x86_64 Omarchy 4.5.
+The archive installer was tested on stock Omarchy 4.5.0-3. A local Scottland 0.3.0 build
+runs on Apple Silicon with Omarchy Mac 4.0.2. The public installer and signed package
+repository currently serve x86_64 only.
 
 **Not on the AUR yet.** `yay -S scottland`, `paru -S scottland`, and Omarchy’s AUR menu
 won’t find Scottland. Use one of the install routes below.
@@ -200,12 +201,11 @@ includes the matched packages
 `scottland` and `scottland-omarchy` (0.4.16-1 as of 2026-12-03). The adapter
 requires the matching core version. The associated `gooarchy-flavorings` package
 is 0.2.2-1. The repository currently publishes Scottland core (`scottland`) for
-x86_64 only. These signed packages cannot install Scottland on ARM Omarchy/Asahi
-systems.
+x86_64 only.
 
 **Stock x86_64 Omarchy 4.5.0-3:** use the compatible signed archive setup to install
 Scottland without a full Omarchy update or adding a repository to `pacman.conf`. Scottland
-Setup automatically uses the same [tested script](https://github.com/clickety-clacks/scottland/blob/0ca63c4ed43d596c476e7b95b443369c5a15e24a/omarchy/install/stock-4.5.sh).
+Setup automatically uses the same [tested script](omarchy/install/stock-4.5.sh).
 For manual setup, download and inspect that script, then run it as your normal user with
 `bash stock-4.5.sh`. It displays and verifies the signing-key fingerprint, asks before trusting
 it, and lets you review the signed package transaction. It checks its exact package baseline
