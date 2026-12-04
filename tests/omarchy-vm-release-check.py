@@ -12,6 +12,10 @@ pacman still requires signatures. The source checkout is independently bound by
 vmlinuz, initrd, cmdline and SHA256SUMS. Optional --route is a smoke selection;
 its successful result is INCOMPLETE, never a passing four-route release check.
 
+Publication identity additionally supplies scottland_tag, release_id, payloads
+(channel -> archive rows), manifest_file and signature_receipt_file. The latter
+two paths must be in files; their observed hashes become the transfer identity.
+
 result.json records exact input digests, per-route evidence and overall status.
 Exit 0 means all four routes passed; 1 failed; 2 incomplete. Guest defaults are
 the public image's omarchy account. Consent automation is visible and guest-only.
@@ -85,6 +89,8 @@ def receipt(report, out):
             'fresh_overlay': row['fresh_overlay'], 'error': row.get('error')}
     observed = next((r for r in report['routes'] if r.get('omarchy_version')), {})
     bound = bool(cm.get('payloads') and cm.get('scottland_tag') and cm.get('release_id'))
+    if 'gooarchy-signed-repo' in cm.get('payloads', {}):
+        bound = bound and bool(cm.get('manifest_file') and cm.get('signature_receipt_file'))
     return {'schema': 'scottland.omarchy-install.v1', 'status': report['status'] if bound else 'incomplete',
             'publication_identity_bound': bound,
             'candidate': {'scottland_commit': report['source_sha'],
@@ -96,6 +102,9 @@ def receipt(report, out):
             'payloads': cm.get('payloads', {}),
             'manifest_sha256': cm.get('manifest_sha256'),
             'signature_receipt_sha256': cm.get('signature_receipt_sha256'),
+            'payload_identity': {'gooarchy-signed-repo': {
+                'manifest_sha256': cm.get('manifest_sha256'),
+                'signature_receipt_sha256': cm.get('signature_receipt_sha256')}},
             'routes': routes, 'run_evidence': {'path': 'result.json', 'sha256': digest(out / 'result.json')}}
 
 
@@ -184,6 +193,12 @@ def execute(args):
                           "guest_sha256": digest(HERE / 'omarchy-vm-guest.py')}}
     try:
         cm, fm = manifest(candidate), manifest(fixtures)
+        for field, hash_field in [('manifest_file', 'manifest_sha256'),
+                                  ('signature_receipt_file', 'signature_receipt_sha256')]:
+            if field in cm:
+                if cm[field] not in cm['files']:
+                    raise ValueError('unbound transfer identity file: ' + field)
+                cm[hash_field] = digest(candidate / cm[field])
         actual = subprocess.check_output(["git", "-C", str(candidate / "source"), "rev-parse", "HEAD"], text=True).strip()
         dirty = subprocess.check_output(["git", "-C", str(candidate / "source"), "status", "--porcelain", "--untracked-files=all"], text=True)
         if actual != args.source_sha or dirty:
