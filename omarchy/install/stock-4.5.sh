@@ -2,8 +2,11 @@
 # Install alongside Hyprland on the stock x86_64 Omarchy 4.5.0-3 package set.
 set -euo pipefail
 
+echo "Supported by this archive installer: stock Omarchy 4.5.0-3 on x86_64."
+echo "Apple Silicon/aarch64 is not supported yet, including Omarchy 4.5 ARM and Omarchy Mac 4.0.x."
+
 if [[ $(uname -m) != x86_64 || $(pacman -Q omarchy 2>/dev/null) != 'omarchy 4.5.0-3' ]]; then
-  echo "This archive set is for stock x86_64 Omarchy 4.5.0-3."
+  echo "This installer stops here. No signing key or system packages have been changed."
   echo "See https://github.com/clickety-clacks/scottland#install-and-upgrade-on-omarchy"
   exit 1
 fi
