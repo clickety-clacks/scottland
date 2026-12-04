@@ -245,8 +245,13 @@ def main(route):
             # Real stock add leaves disabled; real enable must launch the visible guide.
             run(['omarchy', 'plugin', 'install', 'https://github.com/clickety-clacks/scottland', '--yes'])
             deadline = time.monotonic() + 30
+            plugins = []
             while time.monotonic() < deadline:
-                plugins = json.loads(output(['omarchy', 'plugin', 'list', '--json']))
+                readback = subprocess.run(['omarchy', 'plugin', 'list', '--json'], capture_output=True, text=True)
+                if readback.returncode:
+                    time.sleep(.5)
+                    continue
+                plugins = json.loads(readback.stdout)
                 if any(p['id'] == 'scottland.install' and p.get('enabled') is False for p in plugins):
                     break
                 time.sleep(.5)
