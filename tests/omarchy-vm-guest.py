@@ -280,6 +280,11 @@ def main(route):
                 mapped = Path('/proc/' + pids[0] + '/maps').read_text()
                 plugins = {line.split()[-1] for line in mapped.splitlines() if 'scottland.so' in line}
                 if plugins:
+                    shell = subprocess.run(['scottland-exec', '--', 'omarchy-shell', 'shell', 'ping'],
+                                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    if shell.returncode:
+                        time.sleep(.5)
+                        continue
                     archive = str(ROOT / 'candidate' / cm['core_package'])
                     member = next(p for p in output(['bsdtar', '-tf', archive]).splitlines() if p.endswith('scottland.so'))
                     expected = hashlib.sha256(subprocess.check_output(['bsdtar', '-xOf', archive, member])).hexdigest()
