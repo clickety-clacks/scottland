@@ -40,10 +40,13 @@ case ${1:---check} in
   --notify)
     notify ;;
   --notify-in-session)
-    # The helper schedules this only after SDDM opens the fallback PAM session.
+    # A fallback notice belongs to the recovered authenticated login only.
     gdbus wait --session --timeout 20 org.freedesktop.Notifications || true
     # If that session already ended, a later login must not get its notice.
-    [[ $(loginctl show-session "${2:?}" -p Service --value 2>/dev/null) == sddm-autologin ]] || exit 0
+    case $(loginctl show-session "${2:?}" -p Service --value 2>/dev/null) in
+      sddm-autologin|omarchy-login) ;;
+      *) exit 0 ;;
+    esac
     notify ;;
   --fallback)
     exec pkexec /usr/lib/scottland/scottland-session-helper fallback "${XDG_SESSION_ID:-}" ;;

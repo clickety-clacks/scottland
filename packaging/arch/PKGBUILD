@@ -2,7 +2,7 @@
 pkgbase=scottland
 pkgname=(scottland scottland-sunlight scottland-omarchy)
 pkgver=0.4.18
-pkgrel=2
+pkgrel=3
 pkgdesc="Spatial desktop on Wayfire, after Scott Jenson's working-memory concept"
 arch=('x86_64' 'aarch64')
 license=('MIT')
@@ -174,7 +174,7 @@ package_scottland-omarchy() {
   arch=('any')
   # base-devel and curl: setup builds Gooarchy's xdg-desktop-portal-wlr (scottland-omarchy-setup)
   # The adapter and core are a matched pair from this split-package build.
-  depends=("scottland=${pkgver}-${pkgrel}" 'omarchy' 'quickshell' 'jq' 'polkit' 'sddm' 'python' 'lua' 'base-devel' 'curl')
+  depends=("scottland=${pkgver}-${pkgrel}" 'omarchy' 'quickshell' 'jq' 'polkit' 'python' 'lua' 'base-devel' 'curl')
   install=scottland-omarchy.install
 
   local o="$_root/omarchy"
@@ -184,6 +184,9 @@ package_scottland-omarchy() {
   install -Dm755 "$o/libexec/scottland-omarchy-compat" "$pkgdir/usr/lib/scottland/libexec/scottland-omarchy-compat"
   install -Dm644 "$o/supported-series" "$pkgdir/usr/lib/scottland/supported-series"
   install -Dm755 "$o/helper/scottland-session-helper" "$pkgdir/usr/lib/scottland/scottland-session-helper"
+  install -Dm755 "$o/greetd/session" "$pkgdir/usr/lib/scottland/greetd/session"
+  install -Dm644 "$o/greetd/session.conf" "$pkgdir/usr/lib/scottland/greetd/session.conf"
+  install -dm755 "$pkgdir/usr/lib/scottland/greetd/upstream"
   install -Dm644 "$o/helper/org.scottland.session.policy" "$pkgdir/usr/share/polkit-1/actions/org.scottland.session.policy"
   install -Dm755 "$o/hooks/10-fall-back-to-hyprland" "$pkgdir/usr/lib/scottland/early-exit.d/10-fall-back-to-hyprland"
   install -Dm755 "$o/shim/scottland-hyprshim" "$pkgdir/usr/lib/scottland/libexec/scottland-hyprshim"

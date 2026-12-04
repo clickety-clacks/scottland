@@ -1,0 +1,18 @@
+#!/bin/bash
+# Both stock greetd login paths run this entry inside the unchanged PAM session.
+set -euo pipefail
+
+native=/usr/lib/scottland/greetd/upstream/login-session
+compat=/usr/lib/scottland/libexec/scottland-omarchy-compat
+override=/etc/systemd/system/greetd.service.d/70-scottland-session.conf
+
+# An already-running greetd may still have these mounts after uninstall or switch.
+if [[ -L $override && -x $compat ]]; then
+  if "$compat" --check; then
+    exec /usr/bin/start-scottland
+  fi
+  if [[ -n ${XDG_SESSION_ID:-} ]]; then
+    systemd-run --user --collect --quiet "$compat" --notify-in-session "$XDG_SESSION_ID" || true
+  fi
+fi
+exec "$native"
