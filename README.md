@@ -154,6 +154,8 @@ The no-update archive installer was tested on stock Omarchy 4.5.0-3. A local Sco
 package repository currently serve x86_64 only; there is no public signed-package install
 route for ARM Omarchy/Asahi, including official Omarchy 4.5 on ARM.
 
+**Omarchy 4.6 is not supported by the current Scottland release yet; support is coming.**
+
 **Not on the AUR yet.** `yay -S scottland`, `paru -S scottland`, and Omarchy’s AUR menu
 won’t find Scottland. Use one of the install routes below.
 
