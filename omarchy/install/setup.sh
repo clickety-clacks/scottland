@@ -28,8 +28,8 @@ if ! disable_output=$(omarchy plugin disable scottland.install 2>&1); then
 fi
 architecture=$(uname -m)
 if [[ $architecture != x86_64 ]]; then
-  echo "Supported: Omarchy 4.5 on x86_64. Apple Silicon/aarch64 is not supported yet."
-  echo "This includes official Omarchy 4.5 on ARM and legacy Omarchy Mac 4.0.x."
+  echo "The public installer currently serves Omarchy 4.5 on x86_64."
+  echo "The signed repository does not currently provide aarch64 Scottland packages."
   echo "Your architecture is $architecture; this guide will not run the x86_64 package transaction."
   echo "No signing key or package configuration has been changed."
   echo "See the canonical guide for architecture-specific installation availability:"
@@ -68,7 +68,7 @@ fi
 
 cat <<'INTRO'
 Scottland signed package setup
-Supported: Omarchy 4.5 on x86_64. Apple Silicon/aarch64 is not supported yet.
+Public signed packages: Omarchy 4.5 on x86_64.
 
 This installs the desktop, its Omarchy adapter and matching themes from Scottland's
 signed package repository at gooarchy.com. Signed Scottland packages currently
