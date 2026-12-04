@@ -6,9 +6,11 @@ shrinking toward the sides and settling into the edges as small live widgets, so
 ever lost and nothing barges in on you. When something needs you it glows, and you go to it
 when you are ready.
 
-**[Install Scottland on Omarchy](#install-and-upgrade-on-omarchy)** from the signed Gooarchy
-package repository. Omarchy’s shell plugin installer expects a plugin manifest and reports
-“Missing manifest.json” if you paste the Scottland GitHub URL into it.
+**[Install Scottland on Omarchy](#install-and-upgrade-on-omarchy)** from Scottland’s signed
+package repository. You remain on Omarchy, with Scottland added as an additional desktop you
+can select from Omarchy’s **System > Switch Desktop** menu. Omarchy’s **Add Plugin** flow
+expects an Omarchy shell plugin manifest and reports “Missing manifest.json” if you paste the
+Scottland GitHub URL into it.
 
 ![One window takes the center of the screen while the others shrink away to the sides](docs/media/hero.webp)
 
@@ -146,9 +148,13 @@ it first, scale it second, and resize it only when you ask.
 
 ## Install and upgrade on Omarchy
 
+**Not on the AUR yet.** `yay -S scottland`, `paru -S scottland`, and Omarchy’s AUR menu
+won’t find Scottland. Use one of the install routes below.
+
+
 Scottland is a desktop. Omarchy’s **Add Plugin** menu and `omarchy plugin install` expect
 an Omarchy shell plugin. Pasting the Scottland GitHub URL there gives “Missing manifest.json.”
-Use the signed packages below.
+Install Scottland from its signed package repository below.
 
 **On Omarchy, Scottland is two packages and you need both:**
 
@@ -172,11 +178,13 @@ telling them plainly what comes next: open Omarchy menu > System > Switch Deskto
 `scottland-switch`), choose Scottland, and save any open work first. Don't run the switch
 yourself unless they ask you to, because it closes everything they have open.
 
-The [Latest signed Gooarchy repository release](https://github.com/clickety-clacks/gooarchy/releases/latest)
+The [latest signed release for Scottland’s package repository](https://github.com/clickety-clacks/gooarchy/releases/latest)
 includes the matched packages
 `scottland` and `scottland-omarchy` (0.4.16-1 as of 2026-12-03). The adapter
 requires the matching core version. The associated `gooarchy-flavorings` package
-is 0.2.2-1.
+is 0.2.2-1. The repository currently publishes Scottland core (`scottland`) for
+x86_64 only. These signed packages cannot install Scottland on ARM Omarchy/Asahi
+systems.
 
 1. Download Gooarchy’s public signing key and display its fingerprint:
 
@@ -200,11 +208,22 @@ is 0.2.2-1.
    Server = https://gooarchy.com
    SigLevel = PackageRequired DatabaseOptional
    ```
-3. Update Omarchy before installing Scottland. Use this command for future full-system upgrades too:
+3. For stock x86_64 Omarchy 4.5.0-3, the [verified signed archive install](https://github.com/clickety-clacks/scottland/releases/tag/v0.4.16-rc1)
+   installs and starts Scottland without a full update. Use it if the upstream
+   [Hyprland titlebars conflict](https://github.com/omacom/omarchy/issues/17705) blocks the updater.
+
+   For the signed repository route, update Omarchy before installing Scottland. Use this command
+   for future full-system upgrades too:
 
    ```sh
    omarchy update
    ```
+
+   **Known issue for Omarchy 4.5.0-3:** the updater can fail because of an incompatible
+   titlebars package ([upstream issue #17705](https://github.com/omacom/omarchy/issues/17705));
+   Omarchy marks it fixed for 4.6.0. If `omarchy update` fails, stop here and continue only
+   after it succeeds.
+
 4. Once the Omarchy update succeeds, install the desktop, adapter and matching themes together.
    Review the proposed transaction before accepting it.
 
