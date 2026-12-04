@@ -258,7 +258,14 @@ def main(route):
             else:
                 raise ValueError('stock add did not report the setup plugin disabled: ' + json.dumps(plugins))
             result['plugin_after_add'] = plugins
-            run(['omarchy', 'plugin', 'enable', 'scottland.install'])
+            enabled = subprocess.run(['omarchy', 'plugin', 'enable', 'scottland.install'],
+                                     capture_output=True, text=True)
+            result['enable_command'] = {'exit_code': enabled.returncode,
+                                        'stdout': enabled.stdout, 'stderr': enabled.stderr}
+            print(enabled.stdout, enabled.stderr, flush=True)
+            # Enabling starts a guide that disables its launcher. That can close
+            # the enable IPC reply after committing. Never retry the mutation:
+            # only actual terminal completion and installed/session proof count.
             deadline = time.monotonic() + 450
             while not (ROOT / 'terminal.result.json').exists() and time.monotonic() < deadline:
                 time.sleep(.5)
