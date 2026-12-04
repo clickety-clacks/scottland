@@ -10,9 +10,15 @@ when you are ready.
 
 Want to see more? Watch [What If Desktops Were Fun Again? Meet Scottland for Omarchy](https://youtu.be/U5iN1Ysjg0s).
 
-There are no workspaces to flip through and no minimized windows to hunt for. We built
-Scottland because we were tired of desktops that make you remember where you left everything.
-We use it all day, and we love it. We think you will too.
+Most desktops cope with a busy day by hiding things: in workspaces, in tabs, behind a grid.
+Scottland goes the other way. When you are juggling a dozen apps and a handful of coding
+agents, the hard part is not arranging windows. It is knowing where your attention is needed.
+So Scottland keeps everything in view and draws your eye to whatever needs you next.
+
+It also cheerfully embraces the messy desk. Floating, overlapping windows are how people
+really work, and Scottland doubles down on them. We don't think tiling is the best way to
+organize windows. Instead of forcing them into a grid, Scottland helps you manage the pile and
+shows you where you are needed. We use it all day, and we love it. We think you will too.
 
 Scottland is built on [Wayfire](https://wayfire.org/). It brings to life Scott Jenson's
 "working memory" desktop from his KDE Akademy 2026 talk,
@@ -108,6 +114,18 @@ is how you see focus and attention at a glance, and it is a joy to play with.
 
 Scottland Settings (Super+,) lets you tune the layout, the goo, window mode, translucency,
 widgets and the sunrise-to-sunset light and dark switch, live.
+
+## Even better with Yoohoo and Agentd
+
+If you work with coding agents, we strongly suggest installing these two alongside Scottland
+for more complete agent harness integration:
+
+- [Yoohoo](https://github.com/clickety-clacks/yoohoo): "Darling, your window would like a
+  word." A breathing border, a soft pop and a bell menu for Omarchy that gathers up the
+  windows that want you.
+- [Agentd](https://github.com/clickety-clacks/agentd): a truthful local registry and event
+  stream for your running coding agents, so the desktop can know which agents are running and
+  which are waiting on you.
 
 ## Why it works this way
 
