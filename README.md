@@ -204,7 +204,7 @@ systems.
 
 **Stock x86_64 Omarchy 4.5.0-3:** use the compatible signed archive setup to install
 Scottland without a full Omarchy update or adding a repository to `pacman.conf`. Scottland
-Setup automatically uses the same [tested script](https://github.com/clickety-clacks/scottland/blob/c34ce5d405b68cb5814acaca5488c95e0724ff49/omarchy/install/stock-4.5.sh).
+Setup automatically uses the same [tested script](omarchy/install/stock-4.5.sh).
 For manual setup, download and inspect that script, then run it as your normal user with
 `bash stock-4.5.sh`. It displays and verifies the signing-key fingerprint, asks before trusting
 it, and lets you review the signed package transaction. It checks its exact package baseline
