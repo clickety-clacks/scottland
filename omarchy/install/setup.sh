@@ -28,7 +28,8 @@ if ! disable_output=$(omarchy plugin disable scottland.install 2>&1); then
 fi
 architecture=$(uname -m)
 if [[ $architecture != x86_64 ]]; then
-  echo "This guide currently installs signed Scottland packages for x86_64 only."
+  echo "Supported: Omarchy 4.5 on x86_64. Apple Silicon/aarch64 is not supported yet."
+  echo "This includes official Omarchy 4.5 on ARM and legacy Omarchy Mac 4.0.x."
   echo "Your architecture is $architecture; this guide will not run the x86_64 package transaction."
   echo "No signing key or package configuration has been changed."
   echo "See the canonical guide for architecture-specific installation availability:"
@@ -36,9 +37,18 @@ if [[ $architecture != x86_64 ]]; then
   exit 0
 fi
 
+omarchy_package=$(pacman -Q omarchy 2>/dev/null || true)
+omarchy_version=${omarchy_package#omarchy }
+if [[ ! $omarchy_version =~ ^4\.5\.[0-9]+-[0-9.]+$ ]]; then
+  echo "Supported: Omarchy 4.5 on x86_64. Found: ${omarchy_version:-no Omarchy package}."
+  echo "This installer stops here. No signing key or system packages have been changed."
+  echo "https://github.com/clickety-clacks/scottland#install-and-upgrade-on-omarchy"
+  exit 0
+fi
+
 # Use the already-tested archive set on its exact stock package baseline.
 # Its script owns the dependency list, signature checks and package transaction.
-if [[ $(pacman -Q omarchy 2>/dev/null) == 'omarchy 4.5.0-3' ]]; then
+if [[ $omarchy_version == 4.5.0-3 ]]; then
   cat <<'STOCK'
 Scottland setup for stock Omarchy 4.5.0-3
 

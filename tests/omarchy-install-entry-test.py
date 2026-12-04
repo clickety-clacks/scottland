@@ -15,7 +15,7 @@ REPO = Path(__file__).resolve().parents[1]
 class InstallEntryTests(unittest.TestCase):
     def run_guide(self, answers, failure="", readback='[{"id":"scottland.install","enabled":false}]',
                   readback_status=0, architecture="x86_64",
-                  omarchy_package="omarchy 4.6.0-1", stock_status=0):
+                  omarchy_package="omarchy 4.5.0-2", stock_status=0):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             commands = root / "commands"
@@ -96,6 +96,16 @@ fi
                       result.stdout)
         self.assertNotIn("Scottland signed package setup", result.stdout)
         self.assertFalse(leftovers)
+
+    def test_unsupported_omarchy_version_stops_before_trust(self):
+        for package in ("omarchy 4.0.2-2", "omarchy 4.6.0-1", ""):
+            with self.subTest(package=package):
+                result, calls, leftovers = self.run_guide("\n", omarchy_package=package)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(calls, ["omarchy plugin disable scottland.install",
+                                         "uname -m", "pacman -Q omarchy"])
+                self.assertIn("Supported: Omarchy 4.5 on x86_64", result.stdout)
+                self.assertFalse(leftovers)
 
     def test_failed_disable_with_committed_readback_reaches_consent(self):
         result, calls, leftovers = self.run_guide("y\nno\n\n",

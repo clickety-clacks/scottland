@@ -3,7 +3,8 @@
 set -euo pipefail
 
 if [[ $(uname -m) != x86_64 || $(pacman -Q omarchy 2>/dev/null) != 'omarchy 4.5.0-3' ]]; then
-  echo "This archive set is for stock x86_64 Omarchy 4.5.0-3."
+  echo "This archive installer supports stock Omarchy 4.5.0-3 on x86_64."
+  echo "Apple Silicon/aarch64 is not supported yet, including Omarchy 4.5 ARM and Omarchy Mac 4.0.x."
   echo "See https://github.com/clickety-clacks/scottland#install-and-upgrade-on-omarchy"
   exit 1
 fi
