@@ -1,7 +1,8 @@
 # Notes for a Scottland distro
 
 Scottland is a desktop (a window manager on Wayfire) that installs on top of a distro, such as
-Omarchy. See the [Omarchy install guide](../README.md#install-and-upgrade-on-omarchy).
+Omarchy.
+See the [Omarchy install guide](../README.md#install-and-upgrade-on-omarchy).
 A Scottland distro is a separate project: installer, package choices, default
 configuration, update channel. It would depend on Scottland the way Omarchy depends on Hyprland.
 
