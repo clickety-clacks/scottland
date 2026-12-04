@@ -5,13 +5,39 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 spec = importlib.util.spec_from_file_location('vm_release', Path(__file__).with_name('omarchy-vm-release-check.py'))
 vm = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(vm)
+guest_spec = importlib.util.spec_from_file_location('vm_guest', Path(__file__).with_name('omarchy-vm-guest.py'))
+guest = importlib.util.module_from_spec(guest_spec)
+guest_spec.loader.exec_module(guest)
 
 
 class ContractTests(unittest.TestCase):
+    def test_stock_readme_links_bind_exact_checkout_bytes(self):
+        revision = 'a' * 40
+        raw = f'https://raw.githubusercontent.com/clickety-clacks/scottland/{revision}/omarchy/install/stock-4.5.sh'
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            helper = root / 'source/omarchy/install/stock-4.5.sh'
+            helper.parent.mkdir(parents=True)
+            helper.write_text('exact candidate installer')
+            manifest = {'urls': {raw: 'source/omarchy/install/stock-4.5.sh'},
+                        'files': {'source/omarchy/install/stock-4.5.sh': guest.sha(helper)}}
+            empty = {'urls': {}, 'files': {}}
+            for link in ['omarchy/install/stock-4.5.sh', './omarchy/install/stock-4.5.sh',
+                         f'https://github.com/clickety-clacks/scottland/blob/{revision}/omarchy/install/stock-4.5.sh']:
+                (root / 'source/README.md').write_text('## Install and upgrade on Omarchy\n\n'
+                    '**Stock x86_64 Omarchy 4.5.0-3:** use the [tested script](' + link + ').\n\nOther routes.\n')
+                with patch.object(guest, 'ROOT', root), patch.object(guest, 'output', return_value=revision):
+                    self.assertEqual(guest.stock_readme_url(manifest, empty), raw)
+                    manifest['files']['source/omarchy/install/stock-4.5.sh'] = '0' * 64
+                    with self.assertRaisesRegex(ValueError, 'exact candidate helper'):
+                        guest.stock_readme_url(manifest, empty)
+                    manifest['files']['source/omarchy/install/stock-4.5.sh'] = guest.sha(helper)
+
     def test_missing_or_failed_routes_do_not_pass(self):
         self.assertEqual(vm.overall([]), 'incomplete')
         self.assertEqual(vm.overall([{'route': 'github', 'status': 'pass'}]), 'incomplete')

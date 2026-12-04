@@ -147,6 +147,34 @@ sudo pacman-key --lsign-key F56B5368815D6C607C41265A69FCC98C28CD08EC
 '''
 
 
+def stock_readme_url(cm, fm):
+    text = (ROOT / 'source/README.md').read_text()
+    _, heading, text = text.partition('## Install and upgrade on Omarchy\n')
+    section = text.split('\n## ', 1)[0]
+    _, baseline, text = section.partition('**Stock x86_64 Omarchy 4.5.0-3:**')
+    if not heading or not baseline:
+        raise ValueError('README no longer documents the stock archive route')
+    stock = text.split('\n\n', 1)[0]
+    link = re.search(r'\]\(([^)\s]*stock-4\.5\.sh)\)', stock)
+    if not link:
+        raise ValueError('README stock archive route lacks an installer link')
+    url = link[1]
+    raw = 'https://raw.githubusercontent.com/clickety-clacks/scottland/'
+    if url in ('omarchy/install/stock-4.5.sh', './omarchy/install/stock-4.5.sh'):
+        revision = output(['git', '-C', str(ROOT / 'source'), 'rev-parse', 'HEAD']).strip()
+        url = raw + revision + '/omarchy/install/stock-4.5.sh'
+    else:
+        url = url.replace('https://github.com/clickety-clacks/scottland/blob/', raw, 1)
+    if not re.fullmatch(re.escape(raw) + r'[0-9a-f]{40}/omarchy/install/stock-4\.5\.sh', url):
+        raise ValueError('README stock archive link is not an exact source revision')
+    expected = sha(ROOT / 'source/omarchy/install/stock-4.5.sh')
+    bound = [(ROOT / label / manifest['urls'][url], manifest['files'][manifest['urls'][url]])
+             for label, manifest in [('candidate', cm), ('fixtures', fm)] if url in manifest['urls']]
+    if len(bound) != 1 or bound[0][1] != expected or sha(bound[0][0]) != expected:
+        raise ValueError('README installer link does not target the exact candidate helper')
+    return url
+
+
 def route_command(route, cm, fm):
     if route == 'script':
         return f'curl -fsSL {shlex.quote(cm["script_url"])} -o /tmp/candidate-install.sh; bash /tmp/candidate-install.sh'
@@ -170,12 +198,7 @@ sudo pacman --config /tmp/local-package.conf -U {shlex.join(packages)}
 scottland-omarchy-setup
 '''
     if route == 'readme':
-        text = (ROOT / 'source/README.md').read_text()
-        section = text.split('## Install and upgrade on Omarchy\n', 1)[1].split('\n## ', 1)[0]
-        link = re.search(r'https://github.com/clickety-clacks/scottland/blob/([0-9a-f]{40})/omarchy/install/stock-4\.5\.sh', section)
-        if not link:
-            raise ValueError('candidate README has no stock-specific installer link')
-        url = f'https://raw.githubusercontent.com/clickety-clacks/scottland/{link[1]}/omarchy/install/stock-4.5.sh'
+        url = stock_readme_url(cm, fm)
         return f'curl -fsSL {shlex.quote(url)} -o /tmp/readme-install.sh; bash /tmp/readme-install.sh'
     raise ValueError(route)
 
@@ -243,7 +266,14 @@ def main(route):
             else:
                 raise ValueError('stock Omarchy shell did not become ready')
             # Real stock add leaves disabled; real enable must launch the visible guide.
-            run(['omarchy', 'plugin', 'install', 'https://github.com/clickety-clacks/scottland', '--yes'])
+            added = subprocess.run(['omarchy', 'plugin', 'install', 'https://github.com/clickety-clacks/scottland', '--yes'],
+                                   capture_output=True, text=True)
+            result['add_command'] = {'exit_code': added.returncode, 'stdout': added.stdout, 'stderr': added.stderr}
+            print(added.stdout, added.stderr, flush=True)
+            installed_source = Path.home() / '.config/omarchy/plugins/scottland.install'
+            expected_source = output(['git', '-C', str(ROOT / 'source'), 'rev-parse', 'HEAD']).strip()
+            if output(['git', '-C', str(installed_source), 'rev-parse', 'HEAD']).strip() != expected_source:
+                raise ValueError('stock Add Plugin did not install the candidate checkout')
             deadline = time.monotonic() + 30
             plugins = []
             while time.monotonic() < deadline:
