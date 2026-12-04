@@ -14,14 +14,14 @@ REPO = Path(__file__).resolve().parents[1]
 
 class InstallEntryTests(unittest.TestCase):
     def run_guide(self, answers, failure="", readback='[{"id":"scottland.install","enabled":false}]',
-                  readback_status=0):
+                  readback_status=0, architecture="x86_64"):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             commands = root / "commands"
             commands.mkdir()
             log = root / "commands.log"
             for command in ("omarchy", "curl", "gpg", "sudo", "sudoedit", "pacman",
-                            "scottland-omarchy-setup"):
+                            "scottland-omarchy-setup", "uname"):
                 path = commands / command
                 path.write_text('''#!/bin/bash
 name=${0##*/}
@@ -31,6 +31,7 @@ printf '\\n' >>"$COMMAND_LOG"
 case "$name $*" in
   "$FAIL_COMMAND") exit 1 ;;
 esac
+if [[ $name == uname ]]; then echo "$TEST_ARCHITECTURE"; fi
 if [[ $name == gpg ]]; then echo 'Fingerprint displayed by gpg'; fi
 if [[ $name == omarchy && $* == 'plugin list --json' ]]; then
   echo "$PLUGIN_READBACK"
@@ -43,13 +44,23 @@ fi
                 text=True, capture_output=True, timeout=10,
                 env=dict(os.environ, PATH=f"{commands}:/usr/bin:/bin", HOME=temp,
                          TMPDIR=temp, COMMAND_LOG=str(log), FAIL_COMMAND=failure, PLUGIN_READBACK=readback,
-                         READBACK_STATUS=str(readback_status)))
+                         READBACK_STATUS=str(readback_status), TEST_ARCHITECTURE=architecture))
             return result, log.read_text().splitlines(), list(root.glob("tmp.*"))
 
     def test_cancel_before_download(self):
         result, calls, leftovers = self.run_guide("n\n\n")
         self.assertEqual(result.returncode, 0)
-        self.assertEqual(calls, ["omarchy plugin disable scottland.install"])
+        self.assertEqual(calls, ["omarchy plugin disable scottland.install", "uname -m"])
+        self.assertFalse(leftovers)
+
+    def test_arm_redirects_before_signed_package_setup(self):
+        result, calls, leftovers = self.run_guide("\n", architecture="aarch64")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(calls, ["omarchy plugin disable scottland.install", "uname -m"])
+        self.assertIn("Your architecture is aarch64", result.stdout)
+        self.assertIn("https://github.com/clickety-clacks/scottland#install-and-upgrade-on-omarchy",
+                      result.stdout)
+        self.assertNotIn("Scottland signed package setup", result.stdout)
         self.assertFalse(leftovers)
 
     def test_failed_disable_with_committed_readback_reaches_consent(self):

@@ -26,6 +26,16 @@ if ! disable_output=$(omarchy plugin disable scottland.install 2>&1); then
     exit 1
   fi
 fi
+architecture=$(uname -m)
+if [[ $architecture != x86_64 ]]; then
+  echo "This guide currently installs signed Scottland packages for x86_64 only."
+  echo "Your architecture is $architecture; this guide will not run the x86_64 package transaction."
+  echo "No signing key or package configuration has been changed."
+  echo "See the canonical guide for architecture-specific installation availability:"
+  echo "https://github.com/clickety-clacks/scottland#install-and-upgrade-on-omarchy"
+  exit 0
+fi
+
 cat <<'INTRO'
 Scottland signed package setup
 
