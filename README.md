@@ -7,10 +7,10 @@ ever lost and nothing barges in on you. When something needs you it glows, and y
 when you are ready.
 
 **[Install Scottland on Omarchy](#install-and-upgrade-on-omarchy)** from Scottland’s signed
-package repository. Your Omarchy installation stays in place; Scottland is an additional
-desktop you can choose from Omarchy’s **System > Switch Desktop** menu. On Omarchy 4.5,
-**Add Plugin** opens a guided setup entry when you enable it; adding the entry alone does not
-install the desktop packages.
+package repository. Current Omarchy support is 4.5 on x86_64. Your Omarchy installation
+stays in place; Scottland is an additional desktop you can choose from Omarchy’s
+**System > Switch Desktop** menu. On Omarchy 4.5, **Add Plugin** opens a guided setup entry
+when you enable it; adding the entry alone does not install the desktop packages.
 
 ![One window takes the center of the screen while the others shrink away to the sides](docs/media/hero.webp)
 
@@ -151,8 +151,8 @@ it first, scale it second, and resize it only when you ask.
 **Not on the AUR yet.** `yay -S scottland`, `paru -S scottland`, and Omarchy’s AUR menu
 won’t find Scottland. Use one of the install routes below.
 
-On Omarchy 4.5, paste `https://github.com/clickety-clacks/scottland` into **Add Plugin** and
-accept the offer to enable **Scottland Setup**, or run:
+On Omarchy 4.5 x86_64, paste `https://github.com/clickety-clacks/scottland` into **Add Plugin**
+and accept the offer to enable **Scottland Setup**, or run:
 
 ```sh
 omarchy plugin install https://github.com/clickety-clacks/scottland --enable
@@ -165,8 +165,8 @@ desktop: `--yes` without `--enable` leaves the guide disabled. Run
 launcher when opened so it does not reappear at login; removing the plugin leaves installed
 desktop packages in place. ARM users receive an architecture notice and guide link before any
 key enrollment or package transaction. On stock x86_64 Omarchy 4.5.0-3, the guide uses the
-compatible signed archive setup described below without a full system update. Other x86_64
-systems follow the signed repository steps and their update caveat. Neither route switches
+compatible signed archive setup described below without a full system update. Other Omarchy 4.5
+x86_64 systems follow the signed repository steps and their update caveat. Neither route switches
 desktops for you. You can also follow the complete signed steps below yourself.
 
 **On Omarchy, Scottland is two packages and you need both:**
@@ -196,8 +196,9 @@ release](https://github.com/clickety-clacks/gooarchy/releases/latest)
 includes the matched packages
 `scottland` and `scottland-omarchy` (0.4.16-1 as of 2026-12-03). The adapter
 requires the matching core version. The associated `gooarchy-flavorings` package
-is 0.2.2-1. The repository currently publishes Scottland core (`scottland`) for x86_64 only.
-These signed packages cannot install Scottland on ARM Omarchy/Asahi systems today.
+is 0.2.2-1. The current Omarchy packages support Omarchy 4.5 on x86_64 only. The repository
+publishes Scottland core (`scottland`) for x86_64 only. These packages cannot install Scottland
+on ARM Omarchy/Asahi or other Omarchy versions today.
 
 **GitHub Downloads:** the [Latest release notes](https://github.com/clickety-clacks/scottland/releases/latest)
 and [v0.4.16-rc1 release notes](https://github.com/clickety-clacks/scottland/releases/tag/v0.4.16-rc1)
