@@ -156,7 +156,10 @@ with Session(fixture, "hl-switch-dialog", omarchy=False) as session:
     session_config.mkdir(parents=True, exist_ok=True)
     (session_config / "switch.json").write_text(json.dumps({"closeCurrent": False}) + "\n")
     before = urgent_pixels(screenshot(session, "before"))
-    dialog = REPO / "omarchy/switch-dialog"
+    dialog = session.dir / "switch-dialog"
+    dialog.mkdir()
+    (dialog / "shell.qml").write_bytes((REPO / "omarchy/switch-dialog/shell.qml").read_bytes())
+    (dialog / "Commons").symlink_to("/usr/share/omarchy/shell/Commons")
     launch = f"OTHER=hyprland CURRENT=scottland exec qs -p {dialog}"
     fixture.log.write_text("")
     pid = session.spawn(launch, log=session.dir / "dialog.log")

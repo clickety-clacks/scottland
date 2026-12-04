@@ -70,6 +70,10 @@ for theme in "${themes[@]}"; do
     echo "Kept existing theme $theme at $destination."
   else
     cp -a -- "$theme_source/$theme" "$destination"
+    # Released packages already contain this link; source checkouts generate it here.
+    if [[ ! -e $destination/preview.webp && ! -L $destination/preview.webp ]]; then
+      (cd "$destination" && ln -s backgrounds/*.webp preview.webp)
+    fi
     echo "Installed $theme at $destination."
   fi
 done

@@ -106,3 +106,9 @@ attention-color fallback, theme setup, marker preservation and collision safety 
 config. `makepkg --nodeps` built both Arch packages; the 3,484,027-byte `scottland-omarchy` package
 contains both themes, `.aether-managed` markers and WebP previews. Package and test evidence is retained with
 the build artifacts.
+
+## Signed package entry point
+
+| ID | Invariant | Status |
+|---|---|---|
+| I1 | On stock Omarchy 4.5, Add Plugin or `omarchy plugin install` accepts the public Scottland repository. Adding alone does not install desktop packages. Enabling Scottland Setup opens a visible terminal guide, with explicit signing-key fingerprint confirmation, sudo prompts, signed packages and adapter setup. A failed Omarchy update stops installation. Switching desktops remains the user's separate action. The one-shot launcher disables itself when opened; re-enabling retries. | candidate (local validator and scripted checks; stock desktop verification pending) |

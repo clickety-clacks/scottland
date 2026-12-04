@@ -1,0 +1,87 @@
+#!/usr/bin/env python3
+"""Exercise visible setup consent and command sequencing with isolated command stand-ins.
+
+This does not exercise Quickshell, sudo authentication or a real package transaction.
+"""
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+REPO = Path(__file__).resolve().parents[1]
+
+
+class InstallEntryTests(unittest.TestCase):
+    def run_guide(self, answers, failure=""):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            commands = root / "commands"
+            commands.mkdir()
+            log = root / "commands.log"
+            for command in ("omarchy", "curl", "gpg", "sudo", "sudoedit", "pacman",
+                            "scottland-omarchy-setup"):
+                path = commands / command
+                path.write_text('''#!/bin/bash
+name=${0##*/}
+printf '%s' "$name" >>"$COMMAND_LOG"
+for arg in "$@"; do printf ' %s' "$arg" >>"$COMMAND_LOG"; done
+printf '\\n' >>"$COMMAND_LOG"
+case "$name $*" in
+  "$FAIL_COMMAND") exit 1 ;;
+esac
+if [[ $name == gpg ]]; then echo 'Fingerprint displayed by gpg'; fi
+''')
+                path.chmod(0o755)
+            result = subprocess.run(
+                ["bash", str(REPO / "omarchy/install/setup.sh")], input=answers,
+                text=True, capture_output=True, timeout=10,
+                env=dict(os.environ, PATH=f"{commands}:/usr/bin:/bin", HOME=temp,
+                         TMPDIR=temp, COMMAND_LOG=str(log), FAIL_COMMAND=failure))
+            return result, log.read_text().splitlines(), list(root.glob("tmp.*"))
+
+    def test_cancel_before_download(self):
+        result, calls, leftovers = self.run_guide("n\n\n")
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(calls, ["omarchy plugin disable scottland.install"])
+        self.assertFalse(leftovers)
+
+    def test_no_trust_without_fingerprint_confirmation(self):
+        result, calls, leftovers = self.run_guide("y\nno\n\n")
+        self.assertEqual(result.returncode, 0)
+        self.assertFalse(any(c.startswith("sudo ") for c in calls))
+        self.assertIn("Signing key was not enrolled", result.stdout)
+        self.assertIn("F56B 5368 815D 6C60 7C41 265A 69FC C98C 28CD 08EC", result.stdout)
+        self.assertFalse(leftovers)
+
+    def test_success_preserves_prompts_and_separate_switch(self):
+        result, calls, leftovers = self.run_guide("y\nyes\ny\ny\n\n")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertLess(next(i for i, c in enumerate(calls) if c.startswith("gpg ")),
+                        next(i for i, c in enumerate(calls) if c.startswith("sudo pacman-key --add")))
+        self.assertEqual(calls[-5:], ["sudoedit /etc/pacman.conf", "omarchy update",
+            "sudo pacman -S scottland scottland-omarchy gooarchy-flavorings",
+            "pacman -Q scottland scottland-omarchy gooarchy-flavorings",
+            "scottland-omarchy-setup"])
+        self.assertIn("Switching closes", result.stdout)
+        self.assertFalse(leftovers)
+
+    def test_failed_update_stops_before_install(self):
+        result, calls, leftovers = self.run_guide("y\nyes\ny\ny\n\n", "omarchy update")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(calls[-1], "omarchy update")
+        self.assertIn("do not skip it", result.stdout)
+        self.assertNotIn("Setup finished", result.stdout)
+        self.assertFalse(leftovers)
+
+    def test_failed_key_enrollment_stops_with_retry_message(self):
+        result, calls, leftovers = self.run_guide("y\nyes\n\n",
+            "sudo pacman-key --lsign-key F56B5368815D6C607C41265A69FCC98C28CD08EC")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertTrue(calls[-1].startswith("sudo pacman-key --lsign-key"))
+        self.assertIn("setup stopped", result.stdout)
+        self.assertFalse(leftovers)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

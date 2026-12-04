@@ -82,6 +82,19 @@ tar --format=pax -cf "$CASE_ROOT/payload.tar" -C "$pkgdir" .
             themes = self.source / "omarchy/themes"
             theme_prefix = "usr/share/scottland-omarchy/themes/"
             expected = {str(p.relative_to(themes)) for p in themes.rglob("*")}
+            previews = {
+                "watercolor-dream-light": "backgrounds/dynamike_abstract_watercolor_painting_of_a_small_town_sunday_ma_0499436e-5dc5-4662-a22b-73767af521cc.webp",
+                "watercolor-dream-dark": "backgrounds/dynamike_abstract_watercolor_painting_of_a_rainy_street_scene_d_eacec650-d573-4d63-a6ad-01af0b3de651.webp",
+            }
+            expected.update(name + "/preview.webp" for name in previews)
+            for theme, target in previews.items():
+                member = members[theme_prefix + theme + "/preview.webp"]
+                self.assertTrue(member.issym())
+                self.assertEqual(member.linkname, target)
+                self.assertEqual(member.mode, 0o777)
+            commons = members["usr/share/scottland/switch-dialog/Commons"]
+            self.assertTrue(commons.issym())
+            self.assertEqual(commons.linkname, "/usr/share/omarchy/shell/Commons")
             actual = {p.removeprefix(theme_prefix) for p in members
                       if p.startswith(theme_prefix)}
             self.assertEqual(actual, expected)

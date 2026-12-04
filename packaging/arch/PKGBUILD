@@ -157,6 +157,9 @@ package_scottland-omarchy() {
   install -dm755 "$pkgdir/usr/share/scottland-omarchy/themes"
   # Keep theme links/modes/content; package ownership comes from fakeroot, not the checkout.
   cp -a --no-preserve=ownership "$o/themes/." "$pkgdir/usr/share/scottland-omarchy/themes/"
+  for theme in watercolor-dream-light watercolor-dream-dark; do
+    (cd "$pkgdir/usr/share/scottland-omarchy/themes/$theme" && ln -s backgrounds/*.webp preview.webp)
+  done
   install -Dm755 "$o/reload.d/30-lua-host" "$pkgdir/usr/lib/scottland/reload.d/30-lua-host"
   install -Dm755 "$o/autostart.d/45-hyprland-start" "$pkgdir/usr/lib/scottland/autostart.d/45-hyprland-start"
   install -Dm755 "$o/config.d/50-omarchy-shortcuts" "$pkgdir/usr/lib/scottland/config.d/50-omarchy-shortcuts"

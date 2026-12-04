@@ -7,8 +7,8 @@ ever lost and nothing barges in on you. When something needs you it glows, and y
 when you are ready.
 
 **[Install Scottland on Omarchy](#install-and-upgrade-on-omarchy)** from the signed Gooarchy
-package repository. Omarchy’s shell plugin installer expects a plugin manifest and reports
-“Missing manifest.json” if you paste the Scottland GitHub URL into it.
+package repository. On Omarchy 4.5, **Add Plugin** also accepts this repository’s URL:
+enable **Scottland Setup** to open the signed package setup guide.
 
 ![One window takes the center of the screen while the others shrink away to the sides](docs/media/hero.webp)
 
@@ -146,9 +146,19 @@ it first, scale it second, and resize it only when you ask.
 
 ## Install and upgrade on Omarchy
 
-Scottland is a desktop. Omarchy’s **Add Plugin** menu and `omarchy plugin install` expect
-an Omarchy shell plugin. Pasting the Scottland GitHub URL there gives “Missing manifest.json.”
-Use the signed packages below.
+On Omarchy 4.5, paste `https://github.com/clickety-clacks/scottland` into **Add Plugin**,
+then accept the offer to enable **Scottland Setup**. Or run:
+
+```sh
+omarchy plugin install https://github.com/clickety-clacks/scottland --enable
+```
+
+Enabling opens a terminal guide for the signed package steps below, with visible signing-key
+fingerprint confirmation, sudo prompts, and a package transaction to review. Adding alone does
+not install the desktop; `--yes` without `--enable` leaves the guide disabled. Open it later
+with `omarchy plugin enable scottland.install`. The guide disables its launcher when opened
+so it does not reappear at login; re-enable it to retry. Removing the plugin leaves the desktop
+packages installed. You can also follow the complete steps below yourself.
 
 **On Omarchy, Scottland is two packages and you need both:**
 
@@ -205,6 +215,9 @@ is 0.2.2-1.
    ```sh
    omarchy update
    ```
+
+   If the update fails, stop here and resolve the reported error before continuing. This
+   includes the upstream titlebars dependency conflict; do not skip the update.
 4. Once the Omarchy update succeeds, install the desktop, adapter and matching themes together.
    Review the proposed transaction before accepting it.
 
