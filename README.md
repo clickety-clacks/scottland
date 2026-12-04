@@ -1,44 +1,127 @@
 # Scottland
 
-A spatial desktop for Linux, built on [Wayfire](https://wayfire.org/). It implements
-Scott Jenson's "working memory" desktop concept from his KDE Akademy 2026 talk,
+Scottland is a Linux desktop that looks after your attention. The window you are working in
+sits full size in the middle of the screen. Everything else stays in sight around it,
+shrinking toward the sides and settling into the edges as small live widgets, so nothing is
+ever lost and nothing barges in on you. When something needs you it glows, and you go to it
+when you are ready.
+
+![One window takes the center of the screen while the others shrink away to the sides](docs/media/hero.webp)
+
+Want to see more? Watch [What If Desktops Were Fun Again? Meet Scottland for Omarchy](https://youtu.be/U5iN1Ysjg0s).
+
+There are no workspaces to flip through and no minimized windows to hunt for. We built
+Scottland because we were tired of desktops that make you remember where you left everything.
+We use it all day, and we love it. We think you will too.
+
+Scottland is built on [Wayfire](https://wayfire.org/). It brings to life Scott Jenson's
+"working memory" desktop from his KDE Akademy 2026 talk,
 [Are we really going to use the same Desktop UX forever?](https://media.ccc.de/v/kde2026-7-are_we_really_going_to_use_the_same_desktop_ux_forever),
 with his blessing. Scottland is an independent project, not his.
 
-## The idea
+## What makes it different
 
-- The middle third of the screen is a dead zone where windows appear at full scale.
-- Drag a window left or right of it and it scales down smoothly, smaller the farther it goes.
-  Scaled windows stay fully interactive.
-- Snap a window to a side rail and it becomes a widget: the app renders a widget form if it
-  supports one, otherwise it stays as a small scaled window.
-- Tiling rules apply. No workspaces, no rotation.
+### Windows shrink instead of hiding
 
-## Layout
+The middle of the screen is where you work, and windows there are always full size. Slide one
+toward either side and it smoothly scales down, smaller the farther it goes. It is still the
+real app, live and clickable, with its layout untouched: you can keep an eye on a build, a
+chat or a video while it sits out of your way. Bring it back to the middle and it is full size
+again.
 
-| Path | Package | What |
-|---|---|---|
-| `core/plugin/` | `scottland` | Wayfire layout plugin (C++, meson) |
-| `core/config/` | `scottland` | Default Wayfire config |
-| `core/session/` | `scottland` | `start-scottland` launcher and login-session entry |
-| `core/autostart.d/07-solar-theme`, `core/libexec/scottland-solar-theme` | `scottland-sunlight` | Standalone sunrise/sunset scheduler for the standard light/dark preference |
-| `omarchy/shim/` | `scottland-omarchy` | `scottland-hyprshim`: serves Hyprland's IPC sockets from Wayfire's IPC so the stock Omarchy shell, `hyprctl` and Quickshell run unmodified. Unsupported requests are logged to `~/.local/state/scottland/hyprshim.log` |
-| `omarchy/shell-plugins/` | `scottland-omarchy` | Replacements for Hyprland-only shell plugins (workspaces, displays) |
-| `omarchy/bin/` | `scottland-omarchy` | `scottland-switch` and setup for per-user menu entries, default themes and the screen-sharing portal |
-| `omarchy/themes/` | `scottland-omarchy` | Watercolor Dream Light and Dark Omarchy themes, installed per user when their names are available |
-| `omarchy/switch-dialog/` | `scottland-omarchy` | The Switch Desktop dialog (Quickshell, Omarchy theme) |
-| `omarchy/helper/` | `scottland-omarchy` | Root helper + polkit rule: sets the autologin session, ends one desktop and starts the other |
-| `omarchy/hooks/` | `scottland-omarchy` | Crash guard: a Scottland session that dies in seconds boots Hyprland next time |
-| `packaging/` | | Arch PKGBUILDs now; other distros later |
+![A window dragged from the center toward the side of the screen, shrinking as it goes](docs/media/shrink.webp)
 
-Rule: nothing under `core/` knows Omarchy exists. Omarchy integration lives only in `omarchy/`.
+### The edges are your shelf
+
+Push a window all the way to a screen edge and it turns into a widget: a small, live stand-in
+that still tells you what is in the window. Every app gets one, with no support needed from
+the app. Click a widget and its window comes back to the center. Need more room? Super+M
+collapses every widget down to its icon. Smaller, never gone.
+
+![A window pushed onto the screen edge becomes a small widget, then comes back to the center](docs/media/widgets.webp)
+
+### Nothing is ever completely hidden
+
+Even a window buried behind others keeps a patch peeking out, so you always know it is there.
+This is the whole point of Scottland: where a window sits tells you how much it matters right
+now, not an address you have to memorize.
+
+![Windows behind the front window each keep a strip in view](docs/media/peek.webp)
+
+### Window mode: the whole desktop from the home row
+
+Hold Alt for a moment and every window and widget lights up with a letter. Now the keyboard
+runs the desktop:
+
+![Window mode: every window and widget on the desktop wearing a large letter](docs/media/still-window-mode.png)
+
+| Key | What it does |
+|---|---|
+| A window's letter | Jump to it. Press again to send it to its next spot: center, side, widget. |
+| Hold the focused window's letter | **Solo**: it takes the center and the other center windows step aside. |
+| Hold another window's letter | **Pair**: it lines up side by side with the window you were in. |
+| Space | **Filter**: type part of a title or app name and only the matching windows stay in view. |
+| \ | **Gather**: pull the windows at the sides in close around the center. |
+| Tab, Shift+Tab | Step through windows and widgets. |
+| Arrow keys | Move the selected window. Ctrl+arrows resize it. |
+| F4 | Close the selected window. |
+
+Let go of Alt and you are back at work. In a hurry? A quick Alt+Tab flips between the windows
+in the center without waiting for the letters.
+
+![Holding Alt puts a letter on every window; pressing one brings that window forward](docs/media/window-mode.webp)
+
+### Solo and pair
+
+Solo clears the center for one window and sends the rest to the sides. Pair puts two windows
+side by side at their own sizes, shrinking them together only if they would not fit. Both are
+a single hold, from the keyboard, the pointer or the touchpad. Nothing gets locked: afterwards
+you move things around exactly as before.
+
+![Two windows settle side by side in the center of the screen](docs/media/pair.webp)
+
+### It protects your attention
+
+A terminal bell, an app that wants focus or a notification never steals the screen. The
+window, or its widget, gently breathes a colored halo until you go to it. Nothing moves or
+covers what you are working on unasked. You can plug in your own attention sources too, which
+makes Scottland a lovely place to run a handful of coding agents: the one waiting on you glows,
+and you go to it when you are ready.
+
+Go full screen and Scottland takes the hint: the widgets slide away and notifications are held
+until you come back. Nothing is lost, only saved for later.
+
+![A window in the background breathes a colored halo until it is brought to the front](docs/media/attention.webp)
+
+### The goo
+
+Our favorite part. The glow around your windows is one living liquid for the whole screen. It
+reaches across when two windows come close, stretches and snaps when they part, ripples when
+you grab or drop a window, and carries each window's color through it like dye in water. It
+is how you see focus and attention at a glance, and it is a joy to play with.
+
+![The liquid glow around a window ripples and bridges across to its neighbors](docs/media/goo.webp)
+
+### Make it yours
+
+Scottland Settings (Super+,) lets you tune the layout, the goo, window mode, translucency,
+widgets and the sunrise-to-sunset light and dark switch, live.
+
+## Why it works this way
+
+Scottland follows a short set of [tenets](docs/tenets.md), and the first one says it all: the
+window manager's job is your attention, not your windows. Workspaces put things out of sight,
+and out of sight becomes out of mind. Tiling resizes your windows to fit a grid. Scottland
+keeps everything in view and does the gentlest thing that gets a window out of your way: move
+it first, scale it second, and resize it only when you ask.
 
 ## Install and upgrade on Omarchy
 
 The [Latest signed Gooarchy repository release](https://github.com/clickety-clacks/gooarchy/releases/latest)
 includes the matched packages
-`scottland` 0.3.7-1 and `scottland-omarchy` 0.3.7-1. The adapter requires the
-matching core version. The associated `gooarchy-flavorings` package is 0.2.2-1.
+`scottland` and `scottland-omarchy` (0.4.16-1 as of 2026-12-03). The adapter
+requires the matching core version. The associated `gooarchy-flavorings` package
+is 0.2.2-1.
 
 1. Follow Gooarchy's canonical instructions for enrolling its signed
    repository and verifying its signing-key fingerprint in the
@@ -78,8 +161,9 @@ screen-sharing setup match the installed adapter. Read its output for the
 result of the portal build and replacement described under Running it.
 
 On a non-Omarchy Arch desktop, install only the `scottland` package from the
-[Scottland 0.3.7 release](https://github.com/clickety-clacks/scottland/releases/tag/v0.3.7).
-That release is separate from Gooarchy's signed repository.
+[latest Scottland release](https://github.com/clickety-clacks/scottland/releases/latest)
+(v0.3.8 as of 2026-12-03). That release is separate from Gooarchy's signed
+repository and currently trails it: the 0.4 packages there are newer.
 
 If a prior `make dev-install` selected a development snapshot, inspect the
 links under `~/.local/share/scottland/dev` and preserve any personal files
@@ -144,3 +228,22 @@ The probe runs headless and sandboxed (own D-Bus, sandbox HOME, service commands
 
 Wayfire plugins only load into the Wayfire version they were built against, so rebuild after
 Wayfire updates.
+
+## Repository layout
+
+| Path | Package | What |
+|---|---|---|
+| `core/plugin/` | `scottland` | Wayfire layout plugin (C++, meson) |
+| `core/config/` | `scottland` | Default Wayfire config |
+| `core/session/` | `scottland` | `start-scottland` launcher and login-session entry |
+| `core/autostart.d/07-solar-theme`, `core/libexec/scottland-solar-theme` | `scottland-sunlight` | Standalone sunrise/sunset scheduler for the standard light/dark preference |
+| `omarchy/shim/` | `scottland-omarchy` | `scottland-hyprshim`: serves Hyprland's IPC sockets from Wayfire's IPC so the stock Omarchy shell, `hyprctl` and Quickshell run unmodified. Unsupported requests are logged to `~/.local/state/scottland/hyprshim.log` |
+| `omarchy/shell-plugins/` | `scottland-omarchy` | Replacements for Hyprland-only shell plugins (workspaces, displays) |
+| `omarchy/bin/` | `scottland-omarchy` | `scottland-switch` and setup for per-user menu entries, default themes and the screen-sharing portal |
+| `omarchy/themes/` | `scottland-omarchy` | Watercolor Dream Light and Dark Omarchy themes, installed per user when their names are available |
+| `omarchy/switch-dialog/` | `scottland-omarchy` | The Switch Desktop dialog (Quickshell, Omarchy theme) |
+| `omarchy/helper/` | `scottland-omarchy` | Root helper + polkit rule: sets the autologin session, ends one desktop and starts the other |
+| `omarchy/hooks/` | `scottland-omarchy` | Crash guard: a Scottland session that dies in seconds boots Hyprland next time |
+| `packaging/` | | Arch PKGBUILDs now; other distros later |
+
+Rule: nothing under `core/` knows Omarchy exists. Omarchy integration lives only in `omarchy/`.
