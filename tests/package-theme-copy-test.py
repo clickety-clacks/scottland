@@ -88,15 +88,12 @@ tar --format=pax -cf "$CASE_ROOT/payload.tar" -C "$pkgdir" .
             theme_prefix = "usr/share/scottland-omarchy/themes/"
             self.assertEqual(members[theme_prefix.rstrip("/")].mode, 0o755)
             expected = {str(p.relative_to(themes)) for p in themes.rglob("*")}
-            previews = {
-                "watercolor-dream-light": "backgrounds/dynamike_abstract_watercolor_painting_of_a_small_town_sunday_ma_0499436e-5dc5-4662-a22b-73767af521cc.webp",
-                "watercolor-dream-dark": "backgrounds/dynamike_abstract_watercolor_painting_of_a_rainy_street_scene_d_eacec650-d573-4d63-a6ad-01af0b3de651.webp",
-            }
-            expected.update(name + "/preview.webp" for name in previews)
-            for theme, target in previews.items():
-                member = members[theme_prefix + theme + "/preview.webp"]
+            previews = list(themes.glob("*/preview.webp"))
+            expected.update(str(path.relative_to(themes)) for path in previews)
+            for preview in previews:
+                member = members[theme_prefix + str(preview.relative_to(themes))]
                 self.assertTrue(member.issym())
-                self.assertEqual(member.linkname, target)
+                self.assertEqual(member.linkname, os.readlink(preview))
                 self.assertEqual(member.mode, 0o777)
             commons = members["usr/share/scottland/switch-dialog/Commons"]
             self.assertTrue(commons.issym())
