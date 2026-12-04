@@ -138,14 +138,18 @@ class Guest:
             "-netdev", f"user,id=n0,restrict=on,hostfwd=tcp:127.0.0.1:{self.port}-:22",
             "-device", "virtio-net-pci,netdev=n0"], stdout=self.log, stderr=subprocess.STDOUT)
         deadline = time.monotonic() + 180
-        while time.monotonic() < deadline:
-            try:
-                self.ssh("true", stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                return self
-            except subprocess.CalledProcessError:
-                if self.process.poll() is not None:
-                    break
-                time.sleep(.5)
+        try:
+            while time.monotonic() < deadline:
+                try:
+                    self.ssh("true", stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    return self
+                except subprocess.CalledProcessError:
+                    if self.process.poll() is not None:
+                        break
+                    time.sleep(.5)
+        except BaseException:
+            self.__exit__(None, None, None)
+            raise
         self.__exit__(None, None, None)
         raise RuntimeError("guest did not reach SSH")
 

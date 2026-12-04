@@ -334,6 +334,19 @@ def main(route):
                         raise ValueError('mapped plugin differs from candidate archive')
                     result.update(mapped_plugin_sha256=expected, mapped_plugin_paths=sorted(plugins),
                                   wayfire_pid=int(pids[0]), desktop='Scottland:Wayfire:wlroots')
+                    subprocess.Popen(['scottland-exec', '--', 'foot', '--app-id=scottland.release.proof',
+                                      '--title=Scottland install proof', 'sh', '-c',
+                                      'printf "Scottland release installation verified\\n"; sleep 90'],
+                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    rendered = time.monotonic() + 30
+                    while time.monotonic() < rendered:
+                        views = subprocess.run(['scottland-ctl', 'windows'], capture_output=True, text=True)
+                        if views.returncode == 0 and 'scottland.release.proof' in views.stdout:
+                            result['rendered_test_window'] = views.stdout
+                            break
+                        time.sleep(.5)
+                    else:
+                        raise ValueError('Scottland did not map the desktop render-proof window')
                     run(['scottland-exec', '--', 'grim', str(ROOT / 'desktop.png')])
                     result['status'] = 'pass'
                     return
