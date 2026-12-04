@@ -148,6 +148,10 @@ it first, scale it second, and resize it only when you ask.
 
 ## Install and upgrade on Omarchy
 
+**Supported systems.** Scottland supports Omarchy 4.5 on x86_64. The no-update archive
+installer is verified on stock Omarchy 4.5.0-3 x86_64. Apple Silicon/aarch64 is not yet
+supported, including official Omarchy 4.5 for ARM and legacy Omarchy Mac 4.0.x.
+
 **Not on the AUR yet.** `yay -S scottland`, `paru -S scottland`, and Omarchy’s AUR menu
 won’t find Scottland. Use one of the install routes below.
 
@@ -196,22 +200,22 @@ release](https://github.com/clickety-clacks/gooarchy/releases/latest)
 includes the matched packages
 `scottland` and `scottland-omarchy` (0.4.16-1 as of 2026-12-03). The adapter
 requires the matching core version. The associated `gooarchy-flavorings` package
-is 0.2.2-1. The current Omarchy packages support Omarchy 4.5 on x86_64 only. The repository
-publishes Scottland core (`scottland`) for x86_64 only. These packages cannot install Scottland
-on ARM Omarchy/Asahi or other Omarchy versions today.
+is 0.2.2-1. The current Omarchy adapter supports Omarchy 4.5 on x86_64. The repository
+publishes Scottland core (`scottland`) for x86_64 only, so it cannot install on ARM Omarchy/Asahi.
+On other Omarchy versions the packages may install, but Scottland will not start.
 
 **GitHub Downloads:** the [Latest release notes](https://github.com/clickety-clacks/scottland/releases/latest)
 and [v0.4.16-rc1 release notes](https://github.com/clickety-clacks/scottland/releases/tag/v0.4.16-rc1)
 include the tested direct-download route with signature and hash checks, `pacman -U`, adapter
 setup and switch instructions.
 
-**Stock x86_64 Omarchy 4.5.0-3:** use the [verified signed-archive script](https://github.com/clickety-clacks/scottland/blob/65ac58342143d6d1c70373695d1f974481cb4d87/omarchy/install/stock-4.5.sh)
+**Stock x86_64 Omarchy 4.5.0-3:** use the [verified signed-archive script](https://github.com/clickety-clacks/scottland/blob/0ca63c4ed43d596c476e7b95b443369c5a15e24a/omarchy/install/stock-4.5.sh)
 to install without a full system update or adding a repository to `pacman.conf`. Download and
 inspect it, then run it:
 
 ```sh
 curl --fail --location --output stock-4.5.sh \
-  https://raw.githubusercontent.com/clickety-clacks/scottland/65ac58342143d6d1c70373695d1f974481cb4d87/omarchy/install/stock-4.5.sh
+  https://raw.githubusercontent.com/clickety-clacks/scottland/0ca63c4ed43d596c476e7b95b443369c5a15e24a/omarchy/install/stock-4.5.sh
 less stock-4.5.sh
 bash stock-4.5.sh
 ```
@@ -251,11 +255,12 @@ desktops. When it finishes, continue at step 6 to choose Scottland.
 
    **Known issue for Omarchy 4.5.0-3:** an incompatible titlebars package can make this update
    fail ([upstream issue #17705](https://github.com/omacom/omarchy/issues/17705)); Omarchy marks
-   it fixed for 4.6.0. If `omarchy update` fails, stop the signed-repository route and continue
-   only after it succeeds. On stock x86_64 Omarchy 4.5.0-3, use the verified script above as the
-   tested alternative.
-4. Once the Omarchy update succeeds, install the desktop, adapter and matching themes together.
-   Review the proposed transaction before accepting it.
+   it fixed for 4.6.0. If `omarchy update` fails, stop the signed-repository route. Continue only
+   after it succeeds and `pacman -Q omarchy` still reports Omarchy 4.5; the adapter does not
+   currently support other Omarchy versions. On stock x86_64 Omarchy 4.5.0-3, use the verified
+   script above as the tested alternative.
+4. Once the update succeeds and Omarchy remains on 4.5, install the desktop, adapter and
+   matching themes together. Review the proposed transaction before accepting it.
 
    ```sh
    sudo pacman -S scottland scottland-omarchy gooarchy-flavorings
