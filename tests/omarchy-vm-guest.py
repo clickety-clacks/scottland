@@ -62,6 +62,9 @@ def consent(command, name):
                     if match:
                         events.append({'prompt': match[0], 'simulated_action': action})
                         notice = f'\r\n[DISPOSABLE TEST: consenting to {action}]\r\n'
+                        # sudo's nested PTY may still be changing input mode when
+                        # the prompt arrives. Type as a person would, after it settles.
+                        time.sleep(.3)
                         os.write(fd, answer.encode())
                         sys.stdout.write(notice)
                         pending = pending[match.end():]
