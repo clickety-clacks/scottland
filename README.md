@@ -205,7 +205,8 @@ is 0.2.2-1.
    ```sh
    omarchy update
    ```
-4. Install the desktop, adapter and matching themes together. Review the proposed transaction before accepting it.
+4. Once the Omarchy update succeeds, install the desktop, adapter and matching themes together.
+   Review the proposed transaction before accepting it.
 
    ```sh
    sudo pacman -S scottland scottland-omarchy gooarchy-flavorings
