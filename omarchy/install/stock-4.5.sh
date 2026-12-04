@@ -24,14 +24,60 @@ actual=$(gpg --batch --show-keys --with-colons "$work/gooarchy.asc" |
 printf 'Expected fingerprint: %s\n' "$fingerprint"
 read -r -p "Type yes to trust this key and review the signed package install: " answer
 [[ $answer == yes ]] || exit 0
-sudo pacman-key --add "$work/gooarchy.asc"
-sudo pacman-key --lsign-key "$fingerprint"
 
 arch_archive=https://archive.archlinux.org/repos/2026/11/05/extra/os/x86_64
-scottland_archive=https://github.com/clickety-clacks/gooarchy/releases/download/gooarchy-repo-89a33bf2ce89-20261203T045515Z-eecda1ff6d47-Tj8174
+scottland_archive=https://gooarchy.com
+repo_packages=(
+  xdg-desktop-portal-wlr-gooarchy agentd agentd-attention
+  scottland scottland-omarchy gooarchy-flavorings
+)
+
+# Read a signed repository snapshot in scratch space and leave the system databases alone.
+curl --fail --location --output "$work/gooarchy.db" "$scottland_archive/gooarchy.db"
+curl --fail --location --output "$work/gooarchy.db.sig" "$scottland_archive/gooarchy.db.sig"
+gpg --batch --dearmor --output "$work/gooarchy.gpg" "$work/gooarchy.asc"
+gpgv --status-fd 1 --keyring "$work/gooarchy.gpg" "$work/gooarchy.db.sig" "$work/gooarchy.db" |
+  awk -v fingerprint="$fingerprint" '$2 == "VALIDSIG" && $NF == fingerprint { verified = 1 }
+    END { exit !verified }'
+
+cat > "$work/archives" <<'PACKAGES'
+arch wf-config 0.11.0-1
+arch libliftoff 0.5.0-1
+arch wlroots0.20 0.20.2-1
+arch wayfire 0.11.0-1
+arch swaybg 1.2.2-1
+arch webp-pixbuf-loader 0.2.7-2
+PACKAGES
+python3 - "$work/gooarchy.db" "${repo_packages[@]}" >> "$work/archives" <<'PYTHON'
+import sys
+import tarfile
+from pathlib import PurePosixPath
+
+archive_path, *targets = sys.argv[1:]
+packages = {}
+with tarfile.open(archive_path) as archive:
+    for entry in archive:
+        if not entry.isfile() or PurePosixPath(entry.name).name != "desc":
+            continue
+        fields = dict(
+            field.split("\n", 1)
+            for field in archive.extractfile(entry).read().decode().strip().split("\n\n")
+        )
+        name = fields["%NAME%"]
+        if name in targets:
+            filename = fields["%FILENAME%"]
+            if not filename.endswith(".pkg.tar.zst") or PurePosixPath(filename).name != filename:
+                sys.exit(f"Unexpected package filename in the signed repository: {filename}")
+            packages[name] = (fields["%VERSION%"], filename, fields["%SHA256SUM%"])
+
+for name in targets:
+    if name not in packages:
+        sys.exit(f"The signed repository does not contain {name}.")
+    print("scottland", name, *packages[name])
+PYTHON
 
 files=()
-while read -r source name version architecture; do
+while read -r source name version file expected_hash; do
   if installed=$(pacman -Q "$name" 2>/dev/null); then
     if [[ $installed != "$name $version" ]]; then
       printf 'This archive set expects %s %s. You have %s. No package transaction was run.\n' \
@@ -41,27 +87,22 @@ while read -r source name version architecture; do
     continue
   fi
   case $source in
-    arch) url=$arch_archive ;;
+    arch)
+      url=$arch_archive
+      file="$name-$version-x86_64.pkg.tar.zst"
+      ;;
     scottland) url=$scottland_archive ;;
   esac
-  file="$name-$version-$architecture.pkg.tar.zst"
   curl --fail --location --output "$work/$file" "$url/$file"
   curl --fail --location --output "$work/$file.sig" "$url/$file.sig"
+  if [[ -n $expected_hash ]]; then
+    if ! printf '%s  %s\n' "$expected_hash" "$work/$file" | sha256sum --check --status; then
+      printf 'Downloaded %s does not match the signed repository. No packages were installed.\n' "$file" >&2
+      exit 1
+    fi
+  fi
   files+=("$work/$file")
-done <<'PACKAGES'
-arch wf-config 0.11.0-1 x86_64
-arch libliftoff 0.5.0-1 x86_64
-arch wlroots0.20 0.20.2-1 x86_64
-arch wayfire 0.11.0-1 x86_64
-arch swaybg 1.2.2-1 x86_64
-arch webp-pixbuf-loader 0.2.7-2 x86_64
-scottland xdg-desktop-portal-wlr-gooarchy 0.8.4.gooarchy.1-1 x86_64
-scottland agentd 0.3.5-1 x86_64
-scottland agentd-attention 0.3.5-1 x86_64
-scottland scottland 0.4.16-1 x86_64
-scottland scottland-omarchy 0.4.16-1 any
-scottland gooarchy-flavorings 0.2.2-1 any
-PACKAGES
+done < "$work/archives"
 
 # Require detached signatures and resolve only against installed packages and these archives.
 awk '
@@ -75,6 +116,8 @@ awk '
   in_options && $0 !~ /^[[:blank:]]*LocalFileSigLevel[[:blank:]]*=/ { print }
 ' /etc/pacman.conf > "$work/pacman.conf"
 if (("${#files[@]}")); then
+  sudo pacman-key --add "$work/gooarchy.asc"
+  sudo pacman-key --lsign-key "$fingerprint"
   sudo pacman --config "$work/pacman.conf" -U "${files[@]}"
 fi
 pacman -Q scottland scottland-omarchy gooarchy-flavorings
