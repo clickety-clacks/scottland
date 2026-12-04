@@ -148,6 +148,9 @@ it first, scale it second, and resize it only when you ask.
 
 ## Install and upgrade on Omarchy
 
+**Not on the AUR yet.** `yay -S scottland`, `paru -S scottland`, and Omarchy’s AUR menu
+won’t find Scottland. Use one of the install routes below.
+
 On Omarchy 4.5, paste `https://github.com/clickety-clacks/scottland` into **Add Plugin**
 and accept the offer to enable **Scottland Setup**, or run:
 
@@ -231,7 +234,12 @@ continue after a failed update. The archive setup above is specific to its state
    Server = https://gooarchy.com
    SigLevel = PackageRequired DatabaseOptional
    ```
-3. Update Omarchy before installing Scottland. Use this command for future full-system upgrades too:
+3. For stock x86_64 Omarchy 4.5.0-3, the [verified signed archive install](https://github.com/clickety-clacks/scottland/releases/tag/v0.4.16-rc1)
+   installs and starts Scottland without a full update. Use it if the upstream
+   [Hyprland titlebars conflict](https://github.com/omacom/omarchy/issues/17705) blocks the updater.
+
+   For the signed repository route, update Omarchy before installing Scottland. Use this command
+   for future full-system upgrades too:
 
    ```sh
    omarchy update
