@@ -10,6 +10,8 @@ when you are ready.
 
 Want to see more? Watch [What If Desktops Were Fun Again? Meet Scottland for Omarchy](https://youtu.be/U5iN1Ysjg0s).
 
+[Install Scottland on Omarchy](#install-and-upgrade-on-omarchy) from the signed Gooarchy package repository.
+
 Most desktops cope with a busy day by hiding things: in workspaces, in tabs, behind a grid.
 Scottland goes the other way. When you are juggling a dozen apps and a handful of coding
 agents, the hard part is not arranging windows. It is knowing where your attention is needed.
@@ -141,6 +143,11 @@ keeps everything in view and does the gentlest thing that gets a window out of y
 it first, scale it second, and resize it only when you ask.
 
 ## Install and upgrade on Omarchy
+
+**Use the signed packages below to install the desktop.** Omarchy's **Install Plugin** menu
+and `omarchy plugin install` expect an Omarchy shell plugin. If you give either the Scottland
+GitHub URL, you may see “Missing manifest.json” or “validation failed.” Follow the repository
+enrollment and package installation steps below.
 
 **On Omarchy, Scottland is two packages and you need both:**
 
