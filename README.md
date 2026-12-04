@@ -148,9 +148,10 @@ it first, scale it second, and resize it only when you ask.
 
 ## Install and upgrade on Omarchy
 
-**Supported systems.** Scottland supports Omarchy 4.5 on x86_64. The no-update archive
-installer is verified on stock Omarchy 4.5.0-3 x86_64. Apple Silicon/aarch64 is not yet
-supported, including official Omarchy 4.5 for ARM and legacy Omarchy Mac 4.0.x.
+**Verified public install.** The signed packages are available for x86_64 Omarchy 4.5.
+The no-update archive installer was tested on stock Omarchy 4.5.0-3. A local Scottland
+0.3.0 build runs on Apple Silicon with Omarchy Mac 4.0.2. The public installer and signed
+package repository currently serve x86_64 only.
 
 **Not on the AUR yet.** `yay -S scottland`, `paru -S scottland`, and Omarchy’s AUR menu
 won’t find Scottland. Use one of the install routes below.
