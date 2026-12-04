@@ -13,11 +13,25 @@ pause_on_exit() {
 trap pause_on_exit EXIT
 
 # This is a one-shot launcher. Re-enable it to reopen the guide, including after cancellation.
-omarchy plugin disable scottland.install
+# Disabling destroys this service, which can close its IPC reply after committing.
+# Trust the stock list readback only when it explicitly reports this plugin disabled.
+if ! disable_output=$(omarchy plugin disable scottland.install 2>&1); then
+  if omarchy plugin list --json | jq -e '
+    any(.[]; .id == "scottland.install" and .enabled == false)
+  ' >/dev/null; then
+    echo "Setup launcher is disabled; continuing with the setup guide."
+  else
+    printf '%s\n' "$disable_output" >&2
+    echo "Could not confirm that the setup launcher is disabled. Re-enable Scottland Setup to retry." >&2
+    exit 1
+  fi
+fi
 cat <<'INTRO'
 Scottland signed package setup
 
-This installs the desktop, its Omarchy adapter and matching themes from Gooarchy.
+This installs the desktop, its Omarchy adapter and matching themes from Scottland's
+signed package repository at gooarchy.com. Signed Scottland packages currently
+support x86_64 only; ARM packages are not available from this repository.
 You will inspect the signing-key fingerprint, enroll it with sudo, edit pacman.conf,
 update Omarchy, review the package transaction, and run the adapter setup.
 Adapter setup also builds and replaces the screen-sharing portal with Gooarchy's fork.

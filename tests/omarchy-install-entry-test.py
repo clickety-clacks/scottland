@@ -13,7 +13,8 @@ REPO = Path(__file__).resolve().parents[1]
 
 
 class InstallEntryTests(unittest.TestCase):
-    def run_guide(self, answers, failure=""):
+    def run_guide(self, answers, failure="", readback='[{"id":"scottland.install","enabled":false}]',
+                  readback_status=0):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             commands = root / "commands"
@@ -31,19 +32,57 @@ case "$name $*" in
   "$FAIL_COMMAND") exit 1 ;;
 esac
 if [[ $name == gpg ]]; then echo 'Fingerprint displayed by gpg'; fi
+if [[ $name == omarchy && $* == 'plugin list --json' ]]; then
+  echo "$PLUGIN_READBACK"
+  exit "$READBACK_STATUS"
+fi
 ''')
                 path.chmod(0o755)
             result = subprocess.run(
                 ["bash", str(REPO / "omarchy/install/setup.sh")], input=answers,
                 text=True, capture_output=True, timeout=10,
                 env=dict(os.environ, PATH=f"{commands}:/usr/bin:/bin", HOME=temp,
-                         TMPDIR=temp, COMMAND_LOG=str(log), FAIL_COMMAND=failure))
+                         TMPDIR=temp, COMMAND_LOG=str(log), FAIL_COMMAND=failure, PLUGIN_READBACK=readback,
+                         READBACK_STATUS=str(readback_status)))
             return result, log.read_text().splitlines(), list(root.glob("tmp.*"))
 
     def test_cancel_before_download(self):
         result, calls, leftovers = self.run_guide("n\n\n")
         self.assertEqual(result.returncode, 0)
         self.assertEqual(calls, ["omarchy plugin disable scottland.install"])
+        self.assertFalse(leftovers)
+
+    def test_failed_disable_with_committed_readback_reaches_consent(self):
+        result, calls, leftovers = self.run_guide("y\nno\n\n",
+            "omarchy plugin disable scottland.install")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(calls[:2], ["omarchy plugin disable scottland.install",
+                                    "omarchy plugin list --json"])
+        self.assertIn("Scottland signed package setup", result.stdout)
+        self.assertIn("Signing key was not enrolled", result.stdout)
+        self.assertFalse(any(c.startswith("sudo ") for c in calls))
+        self.assertFalse(leftovers)
+
+    def test_failed_disable_with_enabled_or_missing_readback_stops(self):
+        for readback in ('[{"id":"scottland.install","enabled":true}]', '[]'):
+            with self.subTest(readback=readback):
+                result, calls, leftovers = self.run_guide("\n",
+                    "omarchy plugin disable scottland.install", readback)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(calls, ["omarchy plugin disable scottland.install",
+                                        "omarchy plugin list --json"])
+                self.assertIn("Could not confirm", result.stderr)
+                self.assertNotIn("Scottland signed package setup", result.stdout)
+                self.assertFalse(leftovers)
+
+    def test_failed_disable_and_failed_readback_stops(self):
+        result, calls, leftovers = self.run_guide("\n",
+            "omarchy plugin disable scottland.install", readback_status=1)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(calls, ["omarchy plugin disable scottland.install",
+                                "omarchy plugin list --json"])
+        self.assertIn("Could not confirm", result.stderr)
+        self.assertNotIn("Scottland signed package setup", result.stdout)
         self.assertFalse(leftovers)
 
     def test_no_trust_without_fingerprint_confirmation(self):
