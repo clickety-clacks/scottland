@@ -35,16 +35,18 @@ again.
 
 Push a window all the way to a screen edge and it turns into a widget: a small, live stand-in
 that still tells you what is in the window. Every app gets one, with no support needed from
-the app. Click a widget and its window comes back to the center. Need more room? Super+M
-collapses every widget down to its icon. Smaller, never gone.
+the app. Click a widget and its window comes back to the center. Need more room? Tap Super+M
+to shrink every widget down to its icon, tap again to tuck them away completely, and once more
+to bring them all back.
 
 ![A window pushed onto the screen edge becomes a small widget, then comes back to the center](docs/media/widgets.webp)
 
-### Nothing is ever completely hidden
+### Buried windows peek out
 
-Even a window buried behind others keeps a patch peeking out, so you always know it is there.
-This is the whole point of Scottland: where a window sits tells you how much it matters right
-now, not an address you have to memorize.
+When a window ends up behind others, Scottland nudges it so a strip keeps peeking out wherever
+there is room, and you can see at a glance that it is there. This is the whole point of
+Scottland: where a window sits tells you how much it matters right now, not an address you
+have to memorize.
 
 ![Windows behind the front window each keep a strip in view](docs/media/peek.webp)
 
@@ -57,7 +59,7 @@ runs the desktop:
 
 | Key | What it does |
 |---|---|
-| A window's letter | Jump to it. Press again to send it to its next spot: center, side, widget. |
+| A window's letter | Jump to it. Keep pressing to step it between the center, the sides and the edges, or double-tap to send it straight to the edge as a widget. |
 | Hold the focused window's letter | **Solo**: it takes the center and the other center windows step aside. |
 | Hold another window's letter | **Pair**: it lines up side by side with the window you were in. |
 | Space | **Filter**: type part of a title or app name and only the matching windows stay in view. |
@@ -82,14 +84,14 @@ you move things around exactly as before.
 
 ### It protects your attention
 
-A terminal bell, an app that wants focus or a notification never steals the screen. The
-window, or its widget, gently breathes a colored halo until you go to it. Nothing moves or
-covers what you are working on unasked. You can plug in your own attention sources too, which
+A terminal bell or an app that wants focus never steals the screen. Instead the window, or
+its widget, gently breathes a colored halo until you go to it. A desktop notification can
+light up its app's window the same way. You can plug in your own attention sources too, which
 makes Scottland a lovely place to run a handful of coding agents: the one waiting on you glows,
 and you go to it when you are ready.
 
-Go full screen and Scottland takes the hint: the widgets slide away and notifications are held
-until you come back. Nothing is lost, only saved for later.
+Go full screen and Scottland takes the hint: the widgets slide away, and on Omarchy your
+notifications are held until you come back. Nothing is lost, only saved for later.
 
 ![A window in the background breathes a colored halo until it is brought to the front](docs/media/attention.webp)
 
