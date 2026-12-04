@@ -36,6 +36,26 @@ if [[ $architecture != x86_64 ]]; then
   exit 0
 fi
 
+# Use the already-tested archive set on its exact stock package baseline.
+# Its script owns the dependency list, signature checks and package transaction.
+if [[ $(pacman -Q omarchy 2>/dev/null) == 'omarchy 4.5.0-3' ]]; then
+  cat <<'STOCK'
+Scottland setup for stock Omarchy 4.5.0-3
+
+This uses the tested compatible signed package archive set without a full system
+update or adding a repository to pacman.conf. You will inspect the signing key,
+confirm its fingerprint and trust, and review the sudo package transaction.
+The existing adapter setup configures themes, shortcuts and screen sharing.
+Nothing switches your desktop. Closing this terminal stops the guide.
+The setup launcher is disabled; re-enable Scottland Setup to retry.
+STOCK
+  read -r -p "Begin signed package setup? [y/N] " answer
+  [[ $answer == y || $answer == Y ]] || exit 0
+  script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+  bash "$script_dir/stock-4.5.sh"
+  exit 0
+fi
+
 cat <<'INTRO'
 Scottland signed package setup
 

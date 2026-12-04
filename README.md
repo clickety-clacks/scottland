@@ -161,9 +161,10 @@ install the desktop: `--yes` without `--enable` leaves the guide disabled. Run
 `omarchy plugin enable scottland.install` to open it later or retry. The guide disables its
 launcher when opened so it does not reappear at login; removing the plugin leaves installed
 desktop packages in place. ARM users receive an architecture notice and guide link before any
-key enrollment or package transaction. The update caveat below applies to the guide too: it
-stops on update failure and leaves desktop switching to you. You can also follow the complete
-signed steps below yourself.
+key enrollment or package transaction. On stock x86_64 Omarchy 4.5.0-3, the guide uses the
+compatible signed archive setup described below without a full system update. Other x86_64
+systems follow the signed repository steps and their update caveat. Neither route switches
+desktops for you. You can also follow the complete signed steps below yourself.
 
 **On Omarchy, Scottland is two packages and you need both:**
 
@@ -193,6 +194,19 @@ includes the matched packages
 requires the matching core version. The associated `gooarchy-flavorings` package
 is 0.2.2-1. The repository currently publishes Scottland core (`scottland`) for
 x86_64 only.
+
+**Stock x86_64 Omarchy 4.5.0-3:** use the compatible signed archive setup to install
+Scottland without a full Omarchy update or adding a repository to `pacman.conf`. Scottland
+Setup automatically uses the same [tested script](https://github.com/clickety-clacks/scottland/blob/c34ce5d405b68cb5814acaca5488c95e0724ff49/omarchy/install/stock-4.5.sh).
+For manual setup, download and inspect that script, then run it as your normal user with
+`bash stock-4.5.sh`. It displays and verifies the signing-key fingerprint, asks before trusting
+it, and lets you review the signed package transaction. It checks its exact package baseline
+and stops if an installed dependency has a different version. It does not run `omarchy update`
+or switch desktops. Save your work before choosing Scottland in **System > Switch Desktop**.
+
+**Other supported x86_64 Omarchy systems, and later repository upgrades:** use the signed
+repository steps below. The known Omarchy 4.5 update conflict applies to this route; do not
+continue after a failed update. The archive setup above is specific to its stated baseline.
 
 1. Download Gooarchy’s public signing key and display its fingerprint:
 

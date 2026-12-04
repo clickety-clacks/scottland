@@ -14,12 +14,20 @@ REPO = Path(__file__).resolve().parents[1]
 
 class InstallEntryTests(unittest.TestCase):
     def run_guide(self, answers, failure="", readback='[{"id":"scottland.install","enabled":false}]',
-                  readback_status=0, architecture="x86_64"):
+                  readback_status=0, architecture="x86_64",
+                  omarchy_package="omarchy 4.6.0-1", stock_status=0):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             commands = root / "commands"
             commands.mkdir()
             log = root / "commands.log"
+            # The archive installer has its own VM proof. Observe the local handoff
+            # without duplicating its package list or exercising system package tools.
+            guide = root / "setup.sh"
+            guide.write_bytes((REPO / "omarchy/install/setup.sh").read_bytes())
+            (root / "stock-4.5.sh").write_text(
+                '#!/bin/bash\nprintf "stock-4.5 handoff\\n" >>"$COMMAND_LOG"\n'
+                'exit "$STOCK_STATUS"\n')
             for command in ("omarchy", "curl", "gpg", "sudo", "sudoedit", "pacman",
                             "scottland-omarchy-setup", "uname"):
                 path = commands / command
@@ -32,6 +40,7 @@ case "$name $*" in
   "$FAIL_COMMAND") exit 1 ;;
 esac
 if [[ $name == uname ]]; then echo "$TEST_ARCHITECTURE"; fi
+if [[ $name == pacman && $* == '-Q omarchy' ]]; then echo "$OMARCHY_PACKAGE"; fi
 if [[ $name == gpg ]]; then echo 'Fingerprint displayed by gpg'; fi
 if [[ $name == omarchy && $* == 'plugin list --json' ]]; then
   echo "$PLUGIN_READBACK"
@@ -40,17 +49,42 @@ fi
 ''')
                 path.chmod(0o755)
             result = subprocess.run(
-                ["bash", str(REPO / "omarchy/install/setup.sh")], input=answers,
+                ["bash", str(guide)], input=answers,
                 text=True, capture_output=True, timeout=10,
                 env=dict(os.environ, PATH=f"{commands}:/usr/bin:/bin", HOME=temp,
                          TMPDIR=temp, COMMAND_LOG=str(log), FAIL_COMMAND=failure, PLUGIN_READBACK=readback,
-                         READBACK_STATUS=str(readback_status), TEST_ARCHITECTURE=architecture))
+                         READBACK_STATUS=str(readback_status), TEST_ARCHITECTURE=architecture,
+                         OMARCHY_PACKAGE=omarchy_package, STOCK_STATUS=str(stock_status)))
             return result, log.read_text().splitlines(), list(root.glob("tmp.*"))
 
     def test_cancel_before_download(self):
         result, calls, leftovers = self.run_guide("n\n\n")
         self.assertEqual(result.returncode, 0)
-        self.assertEqual(calls, ["omarchy plugin disable scottland.install", "uname -m"])
+        self.assertEqual(calls, ["omarchy plugin disable scottland.install", "uname -m",
+                                 "pacman -Q omarchy"])
+        self.assertFalse(leftovers)
+
+    def test_exact_stock_baseline_hands_off_after_consent(self):
+        result, calls, leftovers = self.run_guide("y\n\n", omarchy_package="omarchy 4.5.0-3")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(calls, ["omarchy plugin disable scottland.install", "uname -m",
+                                 "pacman -Q omarchy", "stock-4.5 handoff"])
+        self.assertIn("without a full system", result.stdout)
+        self.assertFalse(leftovers)
+
+    def test_exact_stock_baseline_can_decline_before_handoff(self):
+        result, calls, leftovers = self.run_guide("n\n\n", omarchy_package="omarchy 4.5.0-3")
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(calls, ["omarchy plugin disable scottland.install", "uname -m",
+                                 "pacman -Q omarchy"])
+        self.assertFalse(leftovers)
+
+    def test_stock_handoff_failure_remains_visible(self):
+        result, calls, leftovers = self.run_guide("y\n\n", omarchy_package="omarchy 4.5.0-3",
+                                                 stock_status=1)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(calls[-1], "stock-4.5 handoff")
+        self.assertIn("Scottland setup stopped", result.stdout)
         self.assertFalse(leftovers)
 
     def test_arm_redirects_before_signed_package_setup(self):
