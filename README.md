@@ -146,7 +146,7 @@ it first, scale it second, and resize it only when you ask.
 
 ## Install and upgrade on Omarchy
 
-Scottland is a desktop. Omarchy’s **Install Plugin** menu and `omarchy plugin install` expect
+Scottland is a desktop. Omarchy’s **Add Plugin** menu and `omarchy plugin install` expect
 an Omarchy shell plugin. Pasting the Scottland GitHub URL there gives “Missing manifest.json.”
 Use the signed packages below.
 
