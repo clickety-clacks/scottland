@@ -151,15 +151,15 @@ it first, scale it second, and resize it only when you ask.
 **Not on the AUR yet.** `yay -S scottland`, `paru -S scottland`, and Omarchy’s AUR menu
 won’t find Scottland. Use one of the install routes below.
 
-**Omarchy 4.6:** The current Scottland release does not support 4.6 yet. Support is coming.
-The install routes below are for x86_64 Omarchy 4.5. Check your version before following them.
-
 On Omarchy 4.5, paste `https://github.com/clickety-clacks/scottland` into **Add Plugin**
 and accept the offer to enable **Scottland Setup**, or run:
 
 ```sh
 omarchy plugin install https://github.com/clickety-clacks/scottland --enable
 ```
+
+**Omarchy 4.6:** The current Scottland release does not support 4.6 yet. Support is coming.
+These install routes are for x86_64 Omarchy 4.5. Check your version before following them.
 
 Enabling opens a visible terminal guide for the signed package steps below, including
 fingerprint confirmation, sudo prompts and package transaction review. Adding alone does not
