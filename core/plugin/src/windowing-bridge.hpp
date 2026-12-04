@@ -16,6 +16,7 @@
     wf::option_wrapper_t<wf::keybinding_t> navigate_down{"scottland/navigate_down"};
     std::set<uint32_t> swallowed_keys, alt_keys, held_keys;
     std::set<uint32_t> filter_keys;
+    bool filter_opening_space = false;
     uint32_t alt_pressed_time = 0;
     std::shared_ptr<scottland::windowing::center_switcher_node> filter_preview;
     wf::output_t *filter_output = nullptr;
@@ -2295,6 +2296,7 @@
 
     static std::optional<char> window_hint_letter(wlr_keyboard *keyboard, uint32_t code)
     {
+        if (!keyboard || !keyboard->keymap || !keyboard->xkb_state) return std::nullopt;
         const xkb_keysym_t *syms = nullptr;
         auto layout = xkb_state_key_get_layout(keyboard->xkb_state, code + 8);
         if (xkb_keymap_key_get_syms_by_level(keyboard->keymap, code + 8, layout, 0, &syms) == 1 &&
@@ -2311,6 +2313,8 @@
         bool alt = code == KEY_LEFTALT || code == KEY_RIGHTALT;
         auto keyboard = wlr_seat_get_keyboard(wf::get_core().get_current_seat());
         if (!keyboard || !keyboard->keymap) return;
+        // Wayfire emits this event before switching the seat to the keyboard that sent it.
+        auto hint_keyboard = ev->device ? wlr_keyboard_from_input_device(ev->device) : keyboard;
         if (down) held_keys.insert(code); else held_keys.erase(code);
         if (!down) arrow_repeats.erase(code);
         auto return_token = std::make_pair(ev->device, code);
@@ -2322,6 +2326,7 @@
         }
         if (!down && filter_keys.erase(code))
         {
+            if (code == KEY_SPACE) filter_opening_space = false;
             ev->mode = wf::input_event_processing_mode_t::IGNORE;
             return;
         }
@@ -2332,7 +2337,7 @@
         }
         if (!down && swallowed_keys.erase(code))
         {
-            if (auto letter = window_hint_letter(keyboard, code))
+            if (auto letter = window_hint_letter(hint_keyboard, code))
             {
                 window_keys.release(*letter, key_event_time(ev->event));
                 if (!window_keys.hold_waiting()) cancel_hold_ring(true); // released: a tap
@@ -2396,7 +2401,7 @@
         if (window_keys.active && window_filter.editing)
         {
             ev->mode = wf::input_event_processing_mode_t::IGNORE;
-            if (!down) return;
+            if (!down || (code == KEY_SPACE && filter_opening_space)) return;
             bool first = filter_keys.insert(code).second;
             if (!first && (code == KEY_ESC || code == KEY_ENTER || code == KEY_KPENTER)) return;
             window_keys.interrupt();
@@ -2461,7 +2466,7 @@
         if (!window_keys.hold_waiting()) cancel_hold_ring(true); // another key ended the hold
         if (arrow_key(code)) { press_arrow(code, keyboard, first); return; }
         if (!first) return;
-        if (code == KEY_SPACE)
+        if (code == KEY_BACKSLASH)
         {
             uint32_t blockers = modifier_mask(keyboard->keymap, "CTRL SHIFT SUPER");
             if (!(keyboard->modifiers.depressed & blockers)) gather_screens();
@@ -2474,11 +2479,15 @@
             if (alt_keys.empty()) capture_chord = false;
             alt_bypassed = true; // this canceled Alt chord must not start a new latch on release
         }
-        else if (code == KEY_ENTER || code == KEY_KPENTER)
+        else if (code == KEY_SPACE || code == KEY_ENTER || code == KEY_KPENTER)
         {
+            if (code == KEY_SPACE &&
+                (keyboard->modifiers.depressed & modifier_mask(keyboard->keymap, "CTRL SHIFT SUPER")))
+                return;
             window_filter.open();
-            // The Enter that opened the editor is still physically down. Keep its
-            // autorepeat from immediately committing the new empty query.
+            // The opening press is still down. Its repeats must neither insert
+            // a leading space nor immediately commit the new empty query.
+            if (code == KEY_SPACE) filter_opening_space = true;
             filter_keys.insert(code);
             swallowed_keys.erase(code);
             update_window_filter();
@@ -2488,7 +2497,7 @@
         else if (code == KEY_F4) window_keys.close_selected();
         else
         {
-            if (auto letter = window_hint_letter(keyboard, code))
+            if (auto letter = window_hint_letter(hint_keyboard, code))
             {
                 window_keys.double_tap_delay = std::clamp(int(window_double_tap_delay), 1, 3000);
                 window_entries(true);
@@ -2700,7 +2709,7 @@
         };
         window_keys.pair = [=] (uint64_t held, uint64_t partner) {
             keyboard_selection = true; pair_windows(held, partner); };
-        window_keys.solo = [=] (uint64_t id) { solo_window(id); };
+        window_keys.solo = [=] (uint64_t id) { solo_window(id, true); };
         window_keys.gather = [=] () { gather_screens(); };
         window_keys.hold_declined = [=] (uint64_t id, const char *why) {
             LOGI("scottland: hint hold on ", id, " declined: ", why); };

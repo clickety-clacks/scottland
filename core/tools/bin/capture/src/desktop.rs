@@ -208,8 +208,7 @@ fn read_heads(session: &Session) -> Vec<Value> {
 
 /// The rectangles of windows drawn on `output`, or why the window listing cannot tell.
 pub fn window_rects(session: &Session, output: &str) -> Result<Vec<Rect>, String> {
-    let ctl = hooks_dir(session).join("libexec/scottland-ctl");
-    let result = session_command(session, &ctl)
+    let result = session_command(session, "scottland-ctl")
         .args(["windows", "--json"])
         .stdin(Stdio::null())
         .stderr(Stdio::null())

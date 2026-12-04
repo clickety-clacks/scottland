@@ -19,7 +19,7 @@ hint inside its window.
 
 ## Spread, solo and gather
 
-**Triggers (P4).** Only explicit requests spread a layout: the focused window's hint hold (WK35), a taken offer from a pointer or touchpad hold form on the focused window (Super + press, the halo, three fingers; WK39), and plain Space in Window mode gathers the periphery (WK43). These are explicit requests and commit without undo (P5); pointer and touchpad hold forms first preview the solo and commit when released (ruling 10-05). Present, card
+**Triggers (P4).** Only explicit requests spread a layout: the focused window's hint hold (WK35), a taken offer from a pointer or touchpad hold form on the focused window (Super + press, the halo, three fingers; WK39), and plain Backslash in Window mode gathers the periphery (WK43). These are explicit requests and commit without undo (P5); pointer and touchpad hold forms first preview the solo and commit when released (ruling 10-05). Present, card
 clicks, zone cycling and ordinary drops never spread, and neither does pausing during a drag: the
 drag audition that offered a solo there is removed, with its pause setting (ruling 10-05: the
 three-finger hold does the job). Its hotspot setting, `solo_audition_hotspot` (28 pt), stays: moving
@@ -33,7 +33,7 @@ to its remembered center spot (WP2), else the middle of the screen, padded on sc
 scale, in front. It gets no special status in window avoidance: like any window, if something
 later covers it, it peeks (WK13; product owner decision (2026-10-05): peeking never moves its true location).
 
-**Gather (GA1–GA19).** Space in Window mode, without Ctrl, Shift or Super, gathers each output in
+**Gather (GA1–GA19).** Backslash in Window mode, without Ctrl, Shift or Super, gathers each output in
 turn. A quick Alt+Space remains the application's chord, focused-surface claims win, and the press
 ends a pending hint hold before gathering. Gather reads a fresh snapshot after each earlier solo or
 gather commits. On each side it orders periphery residents by their original inner distance, then
@@ -74,7 +74,10 @@ goes to a rail or becomes a widget.
 the solve runs on the event loop in 2 ms slices with the loop free for at least 1 ms between them
 (`spread-job.hpp`: the solve is suspended inside its unit operations on its own small stack, so the
 worker can call the same `step()` later). A keyboard solo commits the best validated checkpoint after
-12 ms of solving or 30 ms of waiting, at the first event-loop turn after that limit. The first
+12 ms of solving or 30 ms of waiting, at the first event-loop turn after that limit. If there is
+one movable peer and no other obstacle besides the solo target, a keyboard hold can continue in
+slices after that limit until it has a validated move, finishes, or reaches 4,096 work units.
+This lets a simple placement survive a delayed compositor turn. The first
 arrangement offers a checkpoint after each arrival it places (the rest at their seed spots), so a
 cut delivers the progress made. Measured in the real build (the ARM test machine, headless,
 `tests/spread-load-test.py`, 2026-10-04): 12, 24 and 40 windows took 1, 5 and 5 slices, longest
@@ -106,10 +109,10 @@ measure under 40 µs of CPU; longer wall-clock slices seen on the x86 test machi
 
 ## Gather
 
-Pressing plain Space in Window mode gathers the periphery on every output and leaves Window mode
-active. It consumes the press once, including key repeat; Ctrl, Shift or Super with Space does
-nothing. Outside Window mode, Space keeps its ordinary route, so quick Alt+Space remains the
-application chord. A focused-surface key-layer claim still wins, and Space ends a hint hold first:
+Pressing plain Backslash in Window mode gathers the periphery on every output and leaves Window mode
+active. It consumes the press once, including key repeat; Ctrl, Shift or Super with Backslash does
+nothing. Outside Window mode, Backslash and Space keep their ordinary routes, so quick Alt+Space remains the
+application chord. A focused-surface key-layer claim still wins, and Backslash ends a hint hold first:
 a focused window's pending press acts as a tap before the gather starts.
 
 Gather uses the existing `spread::solve` entry point, snapshot builder, scale and legality rules,
@@ -142,7 +145,7 @@ result is always a whole arrangement or no change.
 
 | ID | Invariant | Status |
 |---|---|---|
-| SP1 | The focused window's hint hold solos it; taking an offer from a pointer or touchpad hold form on it (Super + press, the halo, three fingers; WK39) also solos it; plain Space in Window mode gathers every screen. These are the explicit spread requests (P4); nothing else spreads. | current exact-head checks pending; earlier solo/gather receipts do not cover this merged candidate |
+| SP1 | The focused window's hint hold solos it; taking an offer from a pointer or touchpad hold form on it (Super + press, the halo, three fingers; WK39) also solos it; plain Backslash in Window mode gathers every screen. These are the explicit spread requests (P4); nothing else spreads. | current exact-head checks pending; earlier solo/gather receipts do not cover this merged candidate |
 | SP2 | Arrivals land in the periphery (center outside the center zone and the rails, footprint inside the padded workarea), preferring the nearer side, hanging at most 16 pt into the center zone when they fit (ruling 10-04). | verified (unit fuzz, 600 scenes; headless) |
 | SP3 | In solo, a resident moves only when required by P6 and never moves inward or grows; it stays on its side, ends clear when pushed, and returns when its spot is free again. Gather is the explicit exception: it moves residents inward toward their own center-zone border, never across it, and may grow with the zone scale. | Solo: verified (unit fuzz and fixtures, headless); Gather: acceptance pending |
 | SP4 | The spacing pass moves only windows spread moved, each at most one halo, residents vertically only, arrivals within band, and never adds overlap (P7). | verified (unit fuzz) |
@@ -165,8 +168,8 @@ reloaded).
   not (Fable's W2).
 - The spacing pass also rejects a trial that brings any pair closer than it was or than the
   clearance sought (Astra's review: two nudged windows narrowed a non-close pair from 11.7 to 3.8 pt).
-- Keyboard delivery waits up to 30 ms (final.md targets 16 ms): on the event loop, 12 ms of solving
-  spread over 2 ms slices cannot be delivered sooner.
+- The ordinary keyboard delivery limit is 30 ms (final.md targets 16 ms). The single-peer
+  allowance above only applies when the ordinary deadline finds no validated move.
 - A pinned resident that moves vertically at its own x keeps its pin ("same scale", decision 4);
   anywhere else it takes the natural scale there and loses the pin.
 - The work cap is 1,000,000 of this kernel's units (about 12 ms on the x86 test machine); final.md's 150,000 was a

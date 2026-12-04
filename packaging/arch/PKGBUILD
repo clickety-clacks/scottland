@@ -1,7 +1,7 @@
 # Local build: cd packaging/arch && makepkg -si
 pkgbase=scottland
 pkgname=(scottland scottland-sunlight scottland-omarchy)
-pkgver=0.4.11
+pkgver=0.4.18
 pkgrel=2
 pkgdesc="Spatial desktop on Wayfire, after Scott Jenson's working-memory concept"
 arch=('x86_64' 'aarch64')
@@ -60,9 +60,13 @@ package_scottland() {
   # xdg-desktop-portal-wlr: screen sharing and screenshots (scottland-portals.conf); gtk: the rest
   # wayland: scottland-output-power and scottland-output-heads (wayland-client)
   depends=('git' 'wayfire' 'cairo' 'inotify-tools' 'python' 'python-dbus' 'python-gobject' 'glib2' 'quickshell'
-           'wayland' 'xdg-desktop-portal' 'xdg-desktop-portal-wlr' 'xdg-desktop-portal-gtk')
-  optdepends=('geoclue: automatic location for Weather and Sunlight')
+           'wayland' 'xdg-desktop-portal' 'xdg-desktop-portal-wlr' 'xdg-desktop-portal-gtk'
+           'grim' 'ffmpeg' 'wl-clipboard' 'libnotify' 'zbar' 'tesseract-data-eng')
+  optdepends=('geoclue: automatic location for Weather and Sunlight'
+              'gpu-screen-recorder: screen recording on supported GPUs'
+              'rust: rebuild system tools from edited source')
   meson install -C build --destdir "$pkgdir"
+  optdepends+=('qt6-multimedia: webcam overlay in screen recordings')
   install -Dm644 "$_root/core/config/scottland.ini" "$pkgdir/usr/share/scottland/scottland.ini"
   install -dm755 "$pkgdir/usr/lib/scottland/window-names.d"
   install -m644 "$_root"/core/window-names.d/*.toml "$pkgdir/usr/lib/scottland/window-names.d/"
@@ -81,7 +85,6 @@ package_scottland() {
   install -Dm755 "$_root/core/autostart.d/06-watch-config" "$pkgdir/usr/lib/scottland/autostart.d/06-watch-config"
   install -Dm755 "$_root/core/libexec/scottland-ctl" "$pkgdir/usr/lib/scottland/libexec/scottland-ctl"
   install -Dm755 "$_root/core/libexec/scottland-exec" "$pkgdir/usr/lib/scottland/libexec/scottland-exec"
-  install -Dm755 "$_root/core/libexec/scottland-list-picker" "$pkgdir/usr/lib/scottland/libexec/scottland-list-picker"
   install -Dm755 "$_root/core/libexec/scottland-output" "$pkgdir/usr/lib/scottland/libexec/scottland-output"
   install -Dm644 "$_root/core/libexec/scottland_output_scale.py" "$pkgdir/usr/lib/scottland/libexec/scottland_output_scale.py"
   install -Dm755 "$_root/core/libexec/scottland-list-picker" "$pkgdir/usr/lib/scottland/libexec/scottland-list-picker"
@@ -128,12 +131,16 @@ package_scottland() {
   # scottland-source runs the base binaries from tools/base; keep their
   # vendored resolver at the matching sibling lib path.
   install -dm755 "$pkgdir/usr/lib/scottland/tools/lib"
-  cp -a "$srcdir/tools/lib/agent_window_resolver" "$pkgdir/usr/lib/scottland/tools/lib/"
+  # Install public resolver data independently of the checkout umask.
+  install -dm755 "$pkgdir/usr/lib/scottland/tools/lib/agent_window_resolver"
+  cp -a --no-preserve=ownership "$srcdir/tools/lib/agent_window_resolver/." \
+    "$pkgdir/usr/lib/scottland/tools/lib/agent_window_resolver/"
+  find "$pkgdir/usr/lib/scottland/tools/lib/agent_window_resolver" -type d -exec chmod 0755 {} +
+  find "$pkgdir/usr/lib/scottland/tools/lib/agent_window_resolver" -type f -exec chmod 0644 {} +
   install -Dm755 "$_root/core/session/scottland-reload" "$pkgdir/usr/lib/scottland/libexec/scottland-reload"
   ln -s /usr/lib/scottland/libexec/scottland-reload "$pkgdir/usr/bin/scottland-reload"
   install -dm755 "$pkgdir/usr/share/scottland/settings"
   install -m644 "$_root"/core/settings/*.qml "$pkgdir/usr/share/scottland/settings/"
-  install -Dm644 "$_root/core/list-picker/shell.qml" "$pkgdir/usr/share/scottland/list-picker/shell.qml"
   install -Dm644 "$_root/core/emoji/emoji.tsv" "$pkgdir/usr/share/scottland/emoji/emoji.tsv"
   install -Dm644 "$_root/core/emoji/data/LICENSE.txt" "$pkgdir/usr/share/licenses/scottland/Unicode-License.txt"
   install -Dm644 "$_root/core/settings/scottland-settings.desktop" "$pkgdir/usr/share/applications/scottland-settings.desktop"
@@ -197,8 +204,10 @@ package_scottland-omarchy() {
   install -Dm755 "$o/autostart.d/25-omarchy-override-report" "$pkgdir/usr/lib/scottland/autostart.d/25-omarchy-override-report"
   install -dm755 "$pkgdir/usr/lib/scottland/override-report.d"
   install -dm755 "$pkgdir/usr/share/scottland-omarchy/themes"
-  # Keep theme links/modes/content; package ownership comes from fakeroot, not the checkout.
+  # Preserve preview links and give public theme data explicit package modes.
   cp -a --no-preserve=ownership "$o/themes/." "$pkgdir/usr/share/scottland-omarchy/themes/"
+  find "$pkgdir/usr/share/scottland-omarchy/themes" -type d -exec chmod 0755 {} +
+  find "$pkgdir/usr/share/scottland-omarchy/themes" -type f -exec chmod 0644 {} +
   install -Dm755 "$o/reload.d/30-lua-host" "$pkgdir/usr/lib/scottland/reload.d/30-lua-host"
   install -Dm755 "$o/autostart.d/45-hyprland-start" "$pkgdir/usr/lib/scottland/autostart.d/45-hyprland-start"
   install -Dm755 "$o/config.d/50-omarchy-shortcuts" "$pkgdir/usr/lib/scottland/config.d/50-omarchy-shortcuts"

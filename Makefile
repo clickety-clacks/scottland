@@ -32,7 +32,9 @@ tools-test:
 	sh tests/omarchy-notify-test.sh
 
 clipboard-test:
-	python3 tests/clipboard-list-test.py
+	$(CARGO) test --locked --manifest-path core/tools/Cargo.toml --target-dir build/cargo -p scottland-widget
+	$(CARGO) build --locked --manifest-path core/tools/Cargo.toml --target-dir build/cargo -p scottland-widget
+	SCOTTLAND_WIDGET_TEST_BIN=$(CURDIR)/build/cargo/debug/scottland-widget python3 tests/clipboard-list-test.py
 	$(MAKE) --no-print-directory clipboard-keymap-test
 	$(MAKE) --no-print-directory clipboard-paste-test
 
@@ -47,7 +49,8 @@ clipboard-paste-test:
 	./build/clipboard-paste-test
 
 emoji-test:
-	python3 tests/emoji-test.py
+	$(CARGO) build --locked --manifest-path core/tools/Cargo.toml --target-dir build/cargo -p scottland-widget
+	SCOTTLAND_WIDGET_TEST_BIN=$(CURDIR)/build/cargo/debug/scottland-widget python3 tests/emoji-test.py
 
 # The user's session runs a snapshot of a commit, never this checkout: merging, testing or editing
 # here doesn't touch it until the next dev-install (and reload). Refuses uncommitted work, so what
@@ -112,7 +115,6 @@ link-dev:
 	ln -sfn $(CURDIR)/core/agents $(DEV)/agents
 	ln -sfn $(CURDIR)/core/widgets $(DEV)/widgets
 	ln -sfn $(CURDIR)/core/window-names.d $(DEV)/window-names.d
-	ln -sfn $(CURDIR)/core/list-picker $(DEV)/list-picker
 	ln -sfn $(CURDIR)/core/emoji $(DEV)/emoji
 	mkdir -p $(DEV)/apps
 	ln -sfn $(CURDIR)/core/apps/weather $(DEV)/apps/weather
@@ -156,7 +158,6 @@ hooks:
 	ln -sfn $(CURDIR)/core/agents $(HOOKS_DIR)/agents
 	ln -sfn $(CURDIR)/core/widgets $(HOOKS_DIR)/widgets
 	ln -sfn $(CURDIR)/core/window-names.d $(HOOKS_DIR)/window-names.d
-	ln -sfn $(CURDIR)/core/list-picker $(HOOKS_DIR)/list-picker
 	ln -sfn $(CURDIR)/core/emoji $(HOOKS_DIR)/emoji
 	mkdir -p $(HOOKS_DIR)/apps
 	ln -sfn $(CURDIR)/core/apps/weather $(HOOKS_DIR)/apps/weather

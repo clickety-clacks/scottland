@@ -9,10 +9,11 @@
     double audition_hotspot() const { return std::clamp((double)solo_audition_hotspot, 8.0, 400.0); }
 
     // P8: 2 ms of solving per slice, then the event loop runs (input, frames) for at least 1 ms.
-    // A keyboard solo commits the best checkpoint after 12 ms of solving or 30 ms of waiting.
+    // Solo normally delivers the best checkpoint after 12 ms of solving or 30 ms of waiting.
     static constexpr auto SPREAD_SLICE = std::chrono::microseconds(2000);
     static constexpr auto SOLO_COMPUTE = std::chrono::milliseconds(12);
     static constexpr auto SOLO_WALL = std::chrono::milliseconds(30);
+    static constexpr uint64_t SOLO_SINGLE_PEER_WORK = 4096;
 
     // CPU time of the compositor's main thread: what Scottland itself spent, apart from any
     // time the machine gave to other processes (wall-clock figures on a shared host include it).
@@ -30,6 +31,7 @@
         std::chrono::steady_clock::time_point started;
         std::chrono::nanoseconds compute_limit{0}, wall_limit{0}; // 0: until finished
         std::string purpose;
+        bool finish_single_peer_placement = false;
         // The event loop's own time between two slices (frames, input): reported, since delivery
         // can only happen when the loop comes back to the solve.
         std::chrono::steady_clock::time_point last_slice_end;
@@ -53,6 +55,7 @@
     // Test sessions only (SCOTTLAND_TEST_MODEL): stretch a solve over many event-loop turns, so a
     // reload or an input can land while it is in flight.
     bool spread_test_slow = false;
+    bool spread_test_expire_solo = false;
 
     void index_spread_view(wayfire_toplevel_view view, std::shared_ptr<wf::workspace_set_t> wset)
     {
@@ -82,7 +85,15 @@
         out << zone.center << ',' << zone.rail << ',' << zone.minimum << ',' <<
             zone.maximum << ',' << zone.blend << ',' << *zone.curve_text << ';' <<
             screen.width << 'x' << screen.height << ';' << a.x << ',' << a.y << ',' << a.width << ',' << a.height << ';';
-        out << "drag:" << (drag->view ? drag->view->get_id() : 0) << ';';
+        // A held Solo ends its own drag before committing. That drag is outside the snapshot,
+        // just like the Solo window and its card. Other drags still invalidate the result.
+        auto dragged = drag->view ? drag->view->get_id() : 0;
+        if (excluded && dragged)
+        {
+            auto widget = link_of_widget(drag->view);
+            if (dragged == excluded || (widget && widget->window_id == excluded)) dragged = 0;
+        }
+        out << "drag:" << dragged << ';';
         auto wset = output->wset();
         if (!wset) return "";
         const auto& view_ids = spread_mapped_views.members(wset.get());
@@ -345,7 +356,7 @@
     // ------------------------------------------------------------------ the sliced runner
     void spread_start(scottland::spread::snapshot_t snapshot, std::string purpose,
         std::chrono::nanoseconds compute_limit, std::chrono::nanoseconds wall_limit,
-        std::function<void(const scottland::spread::result_t&)> deliver)
+        std::function<void(const scottland::spread::result_t&)> deliver, bool finish_single_peer_placement = false)
     {
         spread_run.emplace();
         auto& run = *spread_run;
@@ -355,6 +366,7 @@
         run.compute_limit = spread_test_slow ? std::chrono::nanoseconds(0) : compute_limit;
         run.wall_limit = spread_test_slow ? std::chrono::nanoseconds(0) : wall_limit;
         run.purpose = std::move(purpose);
+        run.finish_single_peer_placement = finish_single_peer_placement;
         // Start on the next event-loop turn. The queue can then advance from a delivery callback
         // without nesting jobs or starting another solve inside the previous timer callback.
         spread_tick.set_timeout(1, [=] () { return spread_step(); });
@@ -372,6 +384,15 @@
         if (had) spread_cancel_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
     }
 
+    // A scheduling gap can exhaust the ordinary deadline before the first useful checkpoint.
+    // With one movable peer and no other obstacles, give the same sliced search a small work
+    // allowance to reach a validated move. The normal signature guard still owns delivery.
+    bool spread_waiting_for_single_peer_move(const spread_run_t& run) const
+    {
+        return run.finish_single_peer_placement && !run.job->has_move_checkpoint() &&
+            run.job->work_used() < SOLO_SINGLE_PEER_WORK;
+    }
+
     // One slice. False when the run was delivered (or is gone).
     bool spread_step()
     {
@@ -381,18 +402,18 @@
         if (run.job->slices)
             run.longest_gap = std::max(run.longest_gap,
                 std::chrono::duration_cast<std::chrono::nanoseconds>(now - run.last_slice_end));
-        // At the wall limit, deliver what exists now; a further slice would only make it later.
         auto waited = now - run.started;
-        if (run.wall_limit.count() && waited >= run.wall_limit) { spread_deliver(); return false; }
+        bool wall_expired = run.wall_limit.count() && waited >= run.wall_limit;
+        if (wall_expired && !spread_waiting_for_single_peer_move(run)) { spread_deliver(); return false; }
         std::chrono::nanoseconds allowance = spread_test_slow ? std::chrono::nanoseconds(1) :
             std::chrono::nanoseconds(SPREAD_SLICE);
-        if (run.wall_limit.count()) allowance = std::min(allowance, run.wall_limit - waited);
+        if (run.wall_limit.count() && !wall_expired) allowance = std::min(allowance, run.wall_limit - waited);
         bool done = run.job->step(allowance);
         run.last_slice_end = std::chrono::steady_clock::now();
         waited = run.last_slice_end - run.started;
-        bool out = done || (run.compute_limit.count() && run.job->total >= run.compute_limit) ||
+        bool expired = (run.compute_limit.count() && run.job->total >= run.compute_limit) ||
             (run.wall_limit.count() && waited >= run.wall_limit);
-        if (!out) return true;
+        if (!done && (!expired || spread_waiting_for_single_peer_move(run))) return true;
         spread_deliver();
         return false;
     }
@@ -541,12 +562,12 @@
         return {scottland::spread::representable(at.x, g.width), scottland::spread::representable(at.y, g.height)};
     }
 
-    void solo_window(uint64_t id)
+    void solo_window(uint64_t id, bool keyboard = false)
     {
-        spread_enqueue([=] () { solo_window_now(id); });
+        spread_enqueue([=] () { solo_window_now(id, keyboard); });
     }
 
-    void solo_window_now(uint64_t id)
+    void solo_window_now(uint64_t id, bool keyboard)
     {
         auto window = wf::toplevel_cast(view_by_id(id));
         auto shown = represented_view(id);
@@ -575,13 +596,16 @@
         double snapshot_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - captured).count();
         bool widget_before = bool(link_of_window(window));
         LOGI("scottland: solo ", id, " to ", at.x, ",", at.y, " (", snapshot->windows.size(), " windows)");
-        spread_start(std::move(*snapshot), "solo", SOLO_COMPUTE, SOLO_WALL,
+        bool single_peer = keyboard && snapshot->fixed.empty() && snapshot->windows.size() == 1 &&
+            snapshot->windows.front().role != scottland::spread::role_t::fixed;
+        auto wall_limit = spread_test_expire_solo ? std::chrono::nanoseconds(1) : SOLO_WALL;
+        spread_start(std::move(*snapshot), "solo", SOLO_COMPUTE, wall_limit,
             [=] (const scottland::spread::result_t& result) {
                 // The snapshot still holds: the desktop and the solo window itself (its size, its
                 // form, its output) are what they were when the key was held.
                 auto now_window = wf::toplevel_cast(view_by_id(id));
                 auto shown_now = represented_view(id);
-                if (spread_signature(output, id) != signature || !now_window || !shown_now ||
+                if (drag->view || spread_signature(output, id) != signature || !now_window || !shown_now ||
                     shown_now->get_output() != output || bool(link_of_window(now_window)) != widget_before ||
                     now_window->get_geometry().width != g.width || now_window->get_geometry().height != g.height)
                 {
@@ -594,7 +618,7 @@
                 spread_last["commit_cpu_ms"] = thread_cpu_ms() - started_cpu;
                 spread_last["snapshot_ms"] = snapshot_ms;
                 spread_last["commit_ms"] = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
-            });
+            }, single_peer);
     }
 
     // Committed outright, no undo (P5, decision 5): the other windows' moves and the solo
@@ -639,8 +663,13 @@
 
     wf::ipc::method_callback spread_state = [=] (wf::json_t data) -> wf::json_t
     {
-        if (getenv("SCOTTLAND_TEST_MODEL") && data.has_member("slow") && data["slow"].is_bool())
-            spread_test_slow = data["slow"].as_bool();
+        if (getenv("SCOTTLAND_TEST_MODEL"))
+        {
+            if (data.has_member("slow") && data["slow"].is_bool()) spread_test_slow = data["slow"].as_bool();
+            // Expire the ordinary deadline before the first slice, without slowing the event loop.
+            if (data.has_member("expire_solo") && data["expire_solo"].is_bool())
+                spread_test_expire_solo = data["expire_solo"].as_bool();
+        }
         wf::json_t reply = wf::ipc::json_ok();
         reply["last"] = spread_last;
         reply["running"] = spread_run.has_value() || spread_gather_active;

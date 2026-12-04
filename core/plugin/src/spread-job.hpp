@@ -77,6 +77,7 @@ class job_t
     }
 
     bool finished() const { return done; }
+    bool has_move_checkpoint() const { return best && !best->moves.empty(); }
 
     // The complete result when finished; before that, the best checkpoint so far, labelled as
     // stopped by the budget (never a half-evaluated arrangement).

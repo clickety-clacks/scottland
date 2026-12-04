@@ -24,6 +24,11 @@ hl.bind("CTRL + ALT + F8", hl.dsp.global("omarchy:brightness.lower"))
 hl.bind("CTRL + ALT + F9", hl.dsp.global("omarchy:ipc.notifications.showHistory"))
 hl.bind("CTRL + ALT + F10", hl.dsp.global("omarchy:ipc.media.playPause"))
 hl.bind("CTRL + ALT + F11", hl.dsp.global("omarchy:unknown.action"))
+hl.bind("SUPER + K", hl.dsp.global("omarchy:menu.learn.keybindings"))
+for index = 1, 9 do
+    hl.bind("CTRL + SUPER + code:" .. (index + 9),
+            hl.dsp.global("omarchy:panelAt.right:" .. index))
+end
 ''',
 )
 
@@ -56,7 +61,16 @@ with Session(fixture, "omarchy-global-actions") as session:
         ("media play/pause global action reaches its shell IPC",
          ["KEY_LEFTCTRL", "KEY_LEFTALT"], "KEY_F10",
          ("omarchy-shell", "media playPause")),
+        ("Super+K opens the keybindings menu",
+         ["KEY_LEFTMETA"], "KEY_K",
+         ("omarchy-menu", "toggle learn.keybindings")),
     ]
+    cases.extend(
+        (f"Ctrl+Super+{index} toggles right bar panel {index}",
+         ["KEY_LEFTCTRL", "KEY_LEFTMETA"], f"KEY_{index}",
+         ("omarchy-shell", f"-q shell togglePanelAt right {index}"))
+        for index in range(1, 10)
+    )
 
     for name, modifiers, key, expected in cases:
         press_chord(session, modifiers, key)

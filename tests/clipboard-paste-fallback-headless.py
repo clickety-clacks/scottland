@@ -100,7 +100,15 @@ def launch(label, argv, identity):
     process = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=stdout, stderr=stderr,
                                env=ENV, start_new_session=True)
     CHILDREN.append((process, identity, stdout, stderr))
-    return process
+    # The child can be visible in /proc before exec has published its command line.
+    deadline = time.monotonic() + 2
+    while time.monotonic() < deadline:
+        if verify_process(process, identity):
+            return process
+        if process.poll() is not None:
+            raise RuntimeError(f"{label} exited with {process.returncode} during startup")
+        time.sleep(0.01)
+    raise TimeoutError(f"{label} process identity could not be verified after startup")
 
 
 def wait_for_file(path, label, process=None, identity=None, timeout=8):

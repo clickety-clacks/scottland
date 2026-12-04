@@ -391,7 +391,11 @@ try:
     if 'concentric' in scenarios:
         # Coincident centers, no avoidance: a larger rear window shows around a smaller front one.
         # Neither center is on any side of the other, so they are ordered by id (opening order).
-        set_options({'scottland/center_width': 80.0, 'scottland/window_avoidance_always': False})
+        # Keep the rear window opaque so the exposed band shows its exact client color.
+        opacity_option = 'scottland/center_opacity_unfocused'
+        original_opacity = ipc('wayfire/get-config-option', {'option': opacity_option})['value']
+        set_options({'scottland/center_width': 80.0, 'scottland/window_avoidance_always': False,
+                     opacity_option: 1.0})
         launch('same-front', '2050f0', 600, 400); launch('same-rear', 'e03020', 800, 600)
         front, rear = apps['same-front']['id'], apps['same-rear']['id']
         place(front, 960, 540, 600, 400); place(rear, 960, 540, 800, 600)
@@ -406,6 +410,7 @@ try:
         check('concentric: the rear window is raised over the front one', seen == 'e03020', seen)
         navigate_case('concentric', earlier, 'same-front', 'same-rear')
         close_all()
+        set_options({opacity_option: original_opacity})
 
     if 'peek' in scenarios:
         # Back window centered exactly behind the front one: by true centers it is in no direction.
