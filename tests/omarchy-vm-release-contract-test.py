@@ -42,6 +42,15 @@ class ContractTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'detached signature'):
                 vm.manifest(root)
 
+    def test_receipt_without_publication_identity_is_incomplete(self):
+        with tempfile.TemporaryDirectory() as temp:
+            out = Path(temp)
+            (out / 'result.json').write_text('{}')
+            report = {'status': 'pass', 'source_sha': 'a' * 40, 'routes': []}
+            receipt = vm.receipt(report, out)
+            self.assertEqual(receipt['status'], 'incomplete')
+            self.assertFalse(receipt['publication_identity_bound'])
+
 
 if __name__ == '__main__':
     unittest.main()

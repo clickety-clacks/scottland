@@ -148,9 +148,19 @@ def route_command(route, cm, fm):
     if route == 'script':
         return f'curl -fsSL {shlex.quote(cm["script_url"])} -o /tmp/candidate-install.sh; bash /tmp/candidate-install.sh'
     if route == 'github':
-        packages = [str(ROOT / label / name) for label, m in [('fixtures', fm), ('candidate', cm)] for name in m['packages']]
+        downloads = 'mkdir -p /tmp/github-packages\n'
+        packages = []
+        for label, manifest in [('fixtures', fm), ('candidate', cm)]:
+            for name in manifest['packages']:
+                for suffix in ('', '.sig'):
+                    relative = name + suffix
+                    url = next(u for u, p in manifest['urls'].items() if p == relative and
+                               (label == 'fixtures' or u.startswith('https://github.com/')))
+                    target = '/tmp/github-packages/' + Path(relative).name
+                    downloads += f'curl -fsSL {shlex.quote(url)} -o {shlex.quote(target)}\n'
+                packages.append('/tmp/github-packages/' + Path(name).name)
         database = ROOT / 'candidate' / cm['database']
-        return key_script(cm, fm) + f'''
+        return key_script(cm, fm) + downloads + f'''
 sudo pacman-key --verify {shlex.quote(str(database)+'.sig')} {shlex.quote(str(database))}
 printf '[options]\\nArchitecture = auto\\nLocalFileSigLevel = Required TrustedOnly\\n' > /tmp/local-package.conf
 sudo pacman --config /tmp/local-package.conf -U {shlex.join(packages)}
@@ -159,12 +169,11 @@ scottland-omarchy-setup
     if route == 'readme':
         text = (ROOT / 'source/README.md').read_text()
         section = text.split('## Install and upgrade on Omarchy\n', 1)[1].split('\n## ', 1)[0]
-        blocks = re.findall(r'```sh\n(.*?)\n\s*```', section, flags=re.S)
-        update = next(block for block in blocks if block.strip() == 'omarchy update')
-        install = next(block for block in blocks if 'sudo pacman -S scottland ' in block)
-        return key_script(cm, fm) + '''
-printf '\\n[gooarchy]\\nServer = https://gooarchy.com\\nSigLevel = PackageRequired DatabaseOptional\\n' | sudo tee -a /etc/pacman.conf
-''' + "echo '[DISPOSABLE TEST: accepting update confirmation through its -y option]'\n" + update + ' -y\n' + install + '\nscottland-omarchy-setup\n'
+        link = re.search(r'https://github.com/clickety-clacks/scottland/blob/([0-9a-f]{40})/omarchy/install/stock-4\.5\.sh', section)
+        if not link:
+            raise ValueError('candidate README has no stock-specific installer link')
+        url = f'https://raw.githubusercontent.com/clickety-clacks/scottland/{link[1]}/omarchy/install/stock-4.5.sh'
+        return f'curl -fsSL {shlex.quote(url)} -o /tmp/readme-install.sh; bash /tmp/readme-install.sh'
     raise ValueError(route)
 
 
@@ -202,6 +211,8 @@ def verify(cm, baseline, config):
     if any(cm['files'][cm[k]] not in used for k in ('core_package', 'adapter_package')):
         raise ValueError('candidate core or adapter bytes were not used in the transaction')
     return {'new_packages': {k: v for k, v in after.items() if k not in baseline},
+            'omarchy_version': after['omarchy'], 'adapter_version': after['scottland-omarchy'],
+            'wayfire_version': output(['wayfire', '--version']).strip(),
             'baseline_changes': changes, 'signature_transactions': transactions,
             'altered_archive_rejected': True}
 

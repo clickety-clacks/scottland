@@ -35,6 +35,7 @@ import uuid
 
 BASE_SHA = "5875bf5ec03e3e5b87f2d2b57364c4b562382f9f95f52297d32ee80a96b63c3f"
 ROUTES = ("readme", "script", "github", "plugin")
+RECEIPT_ROUTES = dict(zip(ROUTES, ('readme', 'one_line_installer', 'github_pacman_u', 'add_plugin')))
 HERE = Path(__file__).resolve().parent
 
 
@@ -68,6 +69,34 @@ def overall(routes):
     if {row["route"] for row in routes} != set(ROUTES):
         return "incomplete"
     return "pass" if all(row["status"] == "pass" for row in routes) else "fail"
+
+
+def receipt(report, out):
+    cm = report.get('inputs', {}).get('candidate', {})
+    routes = {}
+    for row in report['routes']:
+        evidence = {'path': row['route'] + '.log', 'sha256': row.get('log_sha256')}
+        routes[RECEIPT_ROUTES[row['route']]] = {
+            'result': row['status'], 'install_evidence': evidence,
+            'desktop_evidence': {'path': row['route'] + '.png', 'sha256': row.get('screenshot_sha256')},
+            'installed_packages': cm.get('payloads', {}).get('gooarchy-signed-repo', []),
+            'loaded_core_sha256': row.get('mapped_plugin_sha256'),
+            'adapter_version': row.get('adapter_version'),
+            'fresh_overlay': row['fresh_overlay'], 'error': row.get('error')}
+    observed = next((r for r in report['routes'] if r.get('omarchy_version')), {})
+    bound = bool(cm.get('payloads') and cm.get('scottland_tag') and cm.get('release_id'))
+    return {'schema': 'scottland.omarchy-install.v1', 'status': report['status'] if bound else 'incomplete',
+            'publication_identity_bound': bound,
+            'candidate': {'scottland_commit': report['source_sha'],
+                          'scottland_tag': cm.get('scottland_tag'), 'release_id': cm.get('release_id'),
+                          'package_source_sha': cm.get('package_source_sha')},
+            'vm': {'architecture': 'x86_64', 'image_sha256': BASE_SHA,
+                   'omarchy_version': observed.get('omarchy_version'),
+                   'wayfire_version': observed.get('wayfire_version')},
+            'payloads': cm.get('payloads', {}),
+            'manifest_sha256': cm.get('manifest_sha256'),
+            'signature_receipt_sha256': cm.get('signature_receipt_sha256'),
+            'routes': routes, 'run_evidence': {'path': 'result.json', 'sha256': digest(out / 'result.json')}}
 
 
 class Guest:
@@ -164,6 +193,12 @@ def execute(args):
                 raise ValueError(f"unbound candidate {key}")
         if cm["database"] + ".sig" not in cm["files"]:
             raise ValueError("candidate database must have a detached signature")
+        # A publisher's declared channel identities must refer to bytes actually
+        # staged here; channel equivalence is never inferred from version strings.
+        for channel, rows in cm.get('payloads', {}).items():
+            for row in rows:
+                if row['archive_sha256'] not in cm['files'].values() or row['signature_sha256'] not in cm['files'].values():
+                    raise ValueError('unbound channel archive/signature: ' + channel)
         if any(cm[key] not in cm['packages'] for key in ('core_package', 'adapter_package')):
             raise ValueError('candidate package list must contain the core and adapter inputs')
         script = cm['urls'][cm['script_url']]
@@ -220,6 +255,7 @@ def execute(args):
         report["error"] = str(error)
     finally:
         (out / "result.json").write_text(json.dumps(report, indent=2) + "\n")
+        (out / 'receipt.json').write_text(json.dumps(receipt(report, out), indent=2) + '\n')
     return {"pass": 0, "fail": 1, "incomplete": 2}[report["status"]]
 
 
