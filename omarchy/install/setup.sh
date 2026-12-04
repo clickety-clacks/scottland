@@ -41,6 +41,7 @@ omarchy_package=$(pacman -Q omarchy 2>/dev/null || true)
 omarchy_version=${omarchy_package#omarchy }
 if [[ ! $omarchy_version =~ ^4\.5\.[0-9]+-[0-9.]+$ ]]; then
   echo "Supported: Omarchy 4.5 on x86_64. Found: ${omarchy_version:-no Omarchy package}."
+  echo "The current Scottland release does not support Omarchy 4.6 yet. Support is coming."
   echo "This installer stops here. No signing key or system packages have been changed."
   echo "https://github.com/clickety-clacks/scottland#install-and-upgrade-on-omarchy"
   exit 0
