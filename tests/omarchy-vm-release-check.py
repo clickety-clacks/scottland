@@ -82,7 +82,7 @@ def receipt(report, out):
         evidence = {'path': row['route'] + '.log', 'sha256': row.get('log_sha256')}
         routes[RECEIPT_ROUTES[row['route']]] = {
             'result': row['status'], 'install_evidence': evidence,
-            'desktop_evidence': {'path': row['route'] + '.png', 'sha256': row.get('screenshot_sha256')},
+            'desktop_evidence': {'path': row['route'] + '-desktop.json', 'sha256': row.get('desktop_evidence_sha256')},
             'installed_packages': row.get('installed_packages', []),
             'loaded_core_sha256': row.get('mapped_plugin_sha256'),
             'adapter_version': row.get('adapter_version'),
@@ -93,18 +93,14 @@ def receipt(report, out):
         bound = bound and bool(cm.get('manifest_file') and cm.get('signature_receipt_file'))
     return {'schema': 'scottland.omarchy-install.v1', 'status': report['status'] if bound else 'incomplete',
             'publication_identity_bound': bound,
-            'candidate': {'scottland_commit': report['source_sha'],
+            'candidate': {'scottland_commit': cm.get('package_source_sha'),
+                          'installer_commit': report['source_sha'],
                           'scottland_tag': cm.get('scottland_tag'), 'release_id': cm.get('release_id'),
                           'package_source_sha': cm.get('package_source_sha')},
             'vm': {'architecture': 'x86_64', 'image_sha256': BASE_SHA,
                    'omarchy_version': observed.get('omarchy_version'),
                    'wayfire_version': observed.get('wayfire_version')},
             'payloads': cm.get('payloads', {}),
-            'manifest_sha256': cm.get('manifest_sha256'),
-            'signature_receipt_sha256': cm.get('signature_receipt_sha256'),
-            'payload_identity': {'gooarchy-signed-repo': {
-                'manifest_sha256': cm.get('manifest_sha256'),
-                'signature_receipt_sha256': cm.get('signature_receipt_sha256')}},
             'routes': routes, 'run_evidence': {'path': 'result.json', 'sha256': digest(out / 'result.json')}}
 
 
@@ -199,6 +195,10 @@ def execute(args):
                 if cm[field] not in cm['files']:
                     raise ValueError('unbound transfer identity file: ' + field)
                 cm[hash_field] = digest(candidate / cm[field])
+        signed_payload = cm.get('payloads', {}).get('gooarchy-signed-repo')
+        if signed_payload is not None:
+            signed_payload['manifest_sha256'] = cm.get('manifest_sha256')
+            signed_payload['signature_receipt_sha256'] = cm.get('signature_receipt_sha256')
         actual = subprocess.check_output(["git", "-C", str(candidate / "source"), "rev-parse", "HEAD"], text=True).strip()
         dirty = subprocess.check_output(["git", "-C", str(candidate / "source"), "status", "--porcelain", "--untracked-files=all"], text=True)
         if actual != args.source_sha or dirty:
@@ -211,6 +211,8 @@ def execute(args):
         # A publisher's declared channel identities must refer to bytes actually
         # staged here; channel equivalence is never inferred from version strings.
         for channel, rows in cm.get('payloads', {}).items():
+            if channel == 'gooarchy-signed-repo':
+                rows = rows['archives']
             for row in rows:
                 if row['archive_sha256'] not in cm['files'].values() or row['signature_sha256'] not in cm['files'].values():
                     raise ValueError('unbound channel archive/signature: ' + channel)
@@ -259,6 +261,11 @@ def execute(args):
                         shot = guest.ssh("cat /home/omarchy/release/desktop.png", capture_output=True).stdout
                         (out / f"{route}.png").write_bytes(shot)
                         row["screenshot_sha256"] = digest(out / f"{route}.png")
+                        desktop = {key: row[key] for key in ('desktop', 'mapped_plugin_sha256',
+                                   'mapped_plugin_paths', 'wayfire_pid', 'screenshot_sha256')}
+                        path = out / f'{route}-desktop.json'
+                        path.write_text(json.dumps(desktop, indent=2) + '\n')
+                        row['desktop_evidence_sha256'] = digest(path)
                 except Exception as error:
                     row.update(status="fail", error=str(error))
                 finally:

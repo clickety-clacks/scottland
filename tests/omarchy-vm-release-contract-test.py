@@ -51,6 +51,22 @@ class ContractTests(unittest.TestCase):
             self.assertEqual(receipt['status'], 'incomplete')
             self.assertFalse(receipt['publication_identity_bound'])
 
+    def test_receipt_uses_observed_package_source_and_final_route_names(self):
+        with tempfile.TemporaryDirectory() as temp:
+            out = Path(temp)
+            (out / 'result.json').write_text('{}')
+            report = {'status': 'pass', 'source_sha': 'a' * 40,
+                      'inputs': {'candidate': {'package_source_sha': 'b' * 40}},
+                      'routes': [{'route': r, 'status': 'pass', 'fresh_overlay': True,
+                                  'omarchy_version': '4.5.0-3', 'wayfire_version': '0.11.0-1'}
+                                 for r in vm.ROUTES]}
+            receipt = vm.receipt(report, out)
+            self.assertEqual(receipt['candidate']['scottland_commit'], 'b' * 40)
+            self.assertEqual(receipt['candidate']['installer_commit'], 'a' * 40)
+            self.assertEqual(receipt['vm']['omarchy_version'], '4.5.0-3')
+            self.assertEqual(set(receipt['routes']),
+                             {'readme', 'one_line_installer', 'github_pacman_u', 'add_plugin'})
+
 
 if __name__ == '__main__':
     unittest.main()

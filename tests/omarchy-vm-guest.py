@@ -220,7 +220,7 @@ def verify(cm, baseline, config):
     return {'new_packages': {k: v for k, v in after.items() if k not in baseline},
             'installed_packages': installed,
             'omarchy_version': after['omarchy'], 'adapter_version': after['scottland-omarchy'],
-            'wayfire_version': output(['wayfire', '--version']).strip(),
+            'wayfire_version': after['wayfire'],
             'baseline_changes': changes, 'signature_transactions': transactions,
             'altered_archive_rejected': True}
 
@@ -285,7 +285,8 @@ def main(route):
                     expected = hashlib.sha256(subprocess.check_output(['bsdtar', '-xOf', archive, member])).hexdigest()
                     if any(sha(p) != expected for p in plugins):
                         raise ValueError('mapped plugin differs from candidate archive')
-                    result.update(mapped_plugin_sha256=expected, desktop='Scottland:Wayfire:wlroots')
+                    result.update(mapped_plugin_sha256=expected, mapped_plugin_paths=sorted(plugins),
+                                  wayfire_pid=int(pids[0]), desktop='Scottland:Wayfire:wlroots')
                     run(['scottland-exec', '--', 'grim', str(ROOT / 'desktop.png')])
                     result['status'] = 'pass'
                     return
