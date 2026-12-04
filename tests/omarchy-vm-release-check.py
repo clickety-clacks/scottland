@@ -79,7 +79,7 @@ def receipt(report, out):
         routes[RECEIPT_ROUTES[row['route']]] = {
             'result': row['status'], 'install_evidence': evidence,
             'desktop_evidence': {'path': row['route'] + '.png', 'sha256': row.get('screenshot_sha256')},
-            'installed_packages': cm.get('payloads', {}).get('gooarchy-signed-repo', []),
+            'installed_packages': row.get('installed_packages', []),
             'loaded_core_sha256': row.get('mapped_plugin_sha256'),
             'adapter_version': row.get('adapter_version'),
             'fresh_overlay': row['fresh_overlay'], 'error': row.get('error')}

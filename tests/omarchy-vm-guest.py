@@ -182,13 +182,17 @@ def verify(cm, baseline, config):
     changes = {name: [version, after.get(name)] for name, version in baseline.items() if after.get(name) != version}
     if changes:
         raise ValueError('baseline packages changed: ' + json.dumps(changes))
-    for key in ['core_package', 'adapter_package']:
-        archive = str(ROOT / 'candidate' / cm[key])
+    installed = []
+    for relative in cm['packages']:
+        archive = str(ROOT / 'candidate' / relative)
         info = output(['bsdtar', '-xOf', archive, '.PKGINFO'])
         name = re.search(r'^pkgname = (.+)$', info, re.M)[1]
         version = re.search(r'^pkgver = (.+)$', info, re.M)[1]
         if after.get(name) != version:
             raise ValueError('installed candidate version differs: ' + name)
+        installed.append({'package': name, 'version': version,
+                          'architecture': re.search(r'^arch = (.+)$', info, re.M)[1],
+                          'archive_sha256': sha(archive), 'signature_sha256': sha(archive + '.sig')})
     if Path('/usr/share/scottland/source/base.commit').read_text().strip() != cm['package_source_sha']:
         raise ValueError('installed package source SHA differs')
     database = str(ROOT / 'candidate' / cm['database'])
@@ -211,6 +215,7 @@ def verify(cm, baseline, config):
     if any(cm['files'][cm[k]] not in used for k in ('core_package', 'adapter_package')):
         raise ValueError('candidate core or adapter bytes were not used in the transaction')
     return {'new_packages': {k: v for k, v in after.items() if k not in baseline},
+            'installed_packages': installed,
             'omarchy_version': after['omarchy'], 'adapter_version': after['scottland-omarchy'],
             'wayfire_version': output(['wayfire', '--version']).strip(),
             'baseline_changes': changes, 'signature_transactions': transactions,
