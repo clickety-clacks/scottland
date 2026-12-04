@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import patch, Mock
 
 spec = importlib.util.spec_from_file_location('vm_release', Path(__file__).with_name('omarchy-vm-release-check.py'))
 vm = importlib.util.module_from_spec(spec)
@@ -16,6 +16,20 @@ guest_spec.loader.exec_module(guest)
 
 
 class ContractTests(unittest.TestCase):
+    def test_interrupted_guest_start_terminates_its_owned_qemu(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / 'key.pub').write_text('public test key')
+            (root / 'cmdline').write_text('test kernel arguments')
+            process = Mock()
+            process.poll.return_value = None
+            with patch.object(vm, 'run'), patch.object(vm.subprocess, 'Popen', return_value=process), \
+                    patch.object(vm.Guest, 'ssh', side_effect=KeyboardInterrupt):
+                with self.assertRaises(KeyboardInterrupt):
+                    vm.Guest(root, root).__enter__()
+            process.terminate.assert_called_once_with()
+            process.wait.assert_called_once_with(timeout=15)
+
     def test_stock_readme_links_bind_exact_checkout_bytes(self):
         revision = 'a' * 40
         raw = f'https://raw.githubusercontent.com/clickety-clacks/scottland/{revision}/omarchy/install/stock-4.5.sh'
