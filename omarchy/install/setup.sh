@@ -68,6 +68,7 @@ fi
 
 cat <<'INTRO'
 Scottland signed package setup
+Supported: Omarchy 4.5 on x86_64. Apple Silicon/aarch64 is not supported yet.
 
 This installs the desktop, its Omarchy adapter and matching themes from Scottland's
 signed package repository at gooarchy.com. Signed Scottland packages currently
