@@ -1,0 +1,92 @@
+#!/usr/bin/python3
+"""Derive a runtime-only greetd configuration from the current stock Omarchy files."""
+import os
+import re
+import shutil
+import sys
+import tomllib
+from pathlib import Path
+
+GREETD = "/usr/bin/greetd"
+STOCK_CONFIG = Path("/etc/greetd/config.toml")
+STOCK_SPLASH = Path("/usr/share/omarchy/default/splash")
+RUNTIME = Path("/run/scottland-greetd")
+SELECTION = Path("/var/lib/scottland/greetd-selection")
+SDDM_SELECTION = Path("/etc/sddm.conf.d/zz-scottland.conf")
+
+
+def replace_once(text, old, new):
+    if text.count(old) != 1:
+        raise ValueError(f"expected one Omarchy login entry for {old}")
+    return text.replace(old, new, 1)
+
+
+def render(config, splash, runtime):
+    """Change launch paths only, leaving authentication and greeter code intact."""
+    values = tomllib.loads(config)
+    greeter = str(STOCK_SPLASH / "greeter")
+    login = str(STOCK_SPLASH / "login-session")
+    command = values["default_session"]["command"]
+    if not re.fullmatch(re.escape(greeter) + r"( [a-z_][a-z0-9_-]*)?", command):
+        raise ValueError("unrecognized Omarchy greeter command")
+    config = replace_once(config, f'"{command}"',
+                          f'"{runtime}/greeter{command[len(greeter):]}"')
+    if "initial_session" in values:
+        if values["initial_session"]["command"] != login:
+            raise ValueError("unrecognized Omarchy autologin command")
+        config = replace_once(config, f'"{login}"', f'"{runtime}/session"')
+    return {
+        "config.toml": config,
+        "greeter": replace_once((splash / "greeter").read_text(),
+                                str(STOCK_SPLASH / "greeter.lua"), str(runtime / "greeter.lua")),
+        "greeter.lua": replace_once((splash / "greeter.lua").read_text(),
+                                    str(STOCK_SPLASH / "ui/greeter.qml"),
+                                    str(runtime / "ui/greeter.qml")),
+        "ui/greeter.qml": replace_once((splash / "ui/greeter.qml").read_text(),
+                                      f'["{login}"]', f'["{runtime}/session"]'),
+    }
+
+
+def migrate_selection(selection, sddm):
+    if not selection.exists():
+        old = sddm.read_text().splitlines() if sddm.is_file() else []
+        selection.parent.mkdir(parents=True, exist_ok=True)
+        selection.write_text("scottland-migrated\n" if "Session=scottland.desktop" in old
+                             else "hyprland\n")
+    return selection.read_text().strip()
+
+
+def main():
+    try:
+        if not migrate_selection(SELECTION, SDDM_SELECTION).startswith("scottland-"):
+            os.execv(GREETD, [GREETD])
+        files = render(STOCK_CONFIG.read_text(), STOCK_SPLASH, RUNTIME)
+        files["greeter"] = replace_once(
+            files["greeter"], "#!/bin/bash\n",
+            '#!/bin/bash\nif [[ ! -x /usr/lib/scottland/greetd/start-greetd ]] ||\n'
+            '   [[ $(cat /var/lib/scottland/greetd-selection 2>/dev/null) == hyprland ]]; then\n'
+            '  exec /usr/share/omarchy/default/splash/greeter "$@"\nfi\n',
+        )
+        RUNTIME.mkdir(mode=0o755, exist_ok=True)
+        (RUNTIME / "ui").mkdir(mode=0o755, exist_ok=True)
+        for path in (STOCK_SPLASH / "ui").iterdir():
+            if path.name != "greeter.qml":
+                link = RUNTIME / "ui" / path.name
+                link.unlink(missing_ok=True)
+                link.symlink_to(path)
+        for name, contents in files.items():
+            destination = RUNTIME / name
+            destination.write_text(contents)
+            destination.chmod(0o755 if name == "greeter" else 0o644)
+        # Keep this launcher through package removal so a running greetd can
+        # still hand its next authenticated login to the current stock script.
+        shutil.copyfile(Path(__file__).with_name("session"), RUNTIME / "session")
+        (RUNTIME / "session").chmod(0o755)
+    except (OSError, ValueError, KeyError) as error:
+        print(f"Scottland: using stock greetd configuration: {error}", file=sys.stderr)
+        os.execv(GREETD, [GREETD])
+    os.execv(GREETD, [GREETD, "--config", str(RUNTIME / "config.toml")])
+
+
+if __name__ == "__main__":
+    main()

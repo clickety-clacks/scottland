@@ -15,8 +15,7 @@ set -euo pipefail
 
 conf=/etc/sddm.conf.d/zz-scottland.conf
 fallback_conf=/etc/sddm.conf.d/zzzz-scottland-once.conf
-greetd_override=/etc/systemd/system/greetd.service.d/70-scottland-session.conf
-greetd_fragment=/usr/lib/scottland/greetd/session.conf
+greetd_selection=/var/lib/scottland/greetd-selection
 
 # Stop the user's graphical-session targets and wait until they are down, so the next desktop's
 # session manager (uwsm refuses to start while one is active) finds a clean slate.
@@ -132,17 +131,15 @@ set_boot() {
 }
 
 set_greetd_boot() {
+  local value
   case $target in
-    scottland)
-      install -d -m 0755 "${greetd_override%/*}"
-      ln -sfn -- "$greetd_fragment" "$greetd_override" ;;
-    hyprland)
-      if [[ $(readlink -- "$greetd_override") == "$greetd_fragment" ]]; then
-        rm -- "$greetd_override"
-      fi ;;
+    scottland) value="scottland-$(cat /proc/sys/kernel/random/uuid)" ;;
+    hyprland) value=hyprland ;;
     *) exit 2 ;;
   esac
-  systemctl daemon-reload
+  install -d -m 0755 "${greetd_selection%/*}"
+  printf '%s\n' "$value" >"$greetd_selection.tmp"
+  mv -- "$greetd_selection.tmp" "$greetd_selection"
 }
 
 queue_relogin() {
@@ -150,7 +147,7 @@ queue_relogin() {
     /usr/lib/scottland/scottland-session-helper relogin "$user_name" "$1"
 }
 
-# When Omarchy uses greetd, the namespaced login entry handles unsupported versions
+# When Omarchy uses greetd, the derived login entry handles unsupported versions
 # inside the authenticated session. Leave greetd's own configuration and PAM alone.
 if [[ ${1:-} == boot || ${1:-} == switch ]] && systemctl is-active --quiet greetd.service; then
   if [[ $1 == switch && $mode != close ]]; then

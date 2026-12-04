@@ -35,7 +35,15 @@ if [[ -z $target ]]; then
 fi
 
 [[ $target == scottland || $target == hyprland ]] || { echo "--to must be scottland or hyprland" >&2; exit 2; }
-[[ $target == "$(current)" ]] && { echo "already in $target" >&2; exit 0; }
+if [[ $target == "$(current)" ]]; then
+  selection=/var/lib/scottland/greetd-selection
+  if [[ $target == hyprland && -r $selection && $(<"$selection") == scottland-* ]] &&
+     systemctl is-active --quiet greetd.service; then
+    exec pkexec "$helper" boot hyprland
+  fi
+  echo "already in $target" >&2
+  exit 0
+fi
 
 if [[ $(current) == hyprland ]]; then
   compat=${SCOTTLAND_HOOKS:-/usr/lib/scottland}/libexec/scottland-omarchy-compat

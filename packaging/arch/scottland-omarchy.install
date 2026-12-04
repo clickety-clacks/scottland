@@ -16,9 +16,8 @@ post_upgrade() {
 post_remove() {
   # Stop autologin from pointing at a session that no longer exists.
   rm -f /etc/sddm.conf.d/zz-scottland.conf
-  local override=/etc/systemd/system/greetd.service.d/70-scottland-session.conf
-  if [[ $(readlink -- "$override") == /usr/lib/scottland/greetd/session.conf ]]; then
-    rm -- "$override"
-    systemctl daemon-reload
-  fi
+  rm -f /var/lib/scottland/greetd-selection
+  # Runtime copies remain for an already-running greetd, where they fall
+  # through to the unmodified stock session after package removal.
+  systemctl daemon-reload
 }

@@ -2,7 +2,7 @@
 pkgbase=scottland
 pkgname=(scottland scottland-sunlight scottland-omarchy)
 pkgver=0.4.18
-pkgrel=3
+pkgrel=4
 pkgdesc="Spatial desktop on Wayfire, after Scott Jenson's working-memory concept"
 arch=('x86_64' 'aarch64')
 license=('MIT')
@@ -185,8 +185,8 @@ package_scottland-omarchy() {
   install -Dm644 "$o/supported-series" "$pkgdir/usr/lib/scottland/supported-series"
   install -Dm755 "$o/helper/scottland-session-helper" "$pkgdir/usr/lib/scottland/scottland-session-helper"
   install -Dm755 "$o/greetd/session" "$pkgdir/usr/lib/scottland/greetd/session"
-  install -Dm644 "$o/greetd/session.conf" "$pkgdir/usr/lib/scottland/greetd/session.conf"
-  install -dm755 "$pkgdir/usr/lib/scottland/greetd/upstream"
+  install -Dm755 "$o/greetd/start-greetd" "$pkgdir/usr/lib/scottland/greetd/start-greetd"
+  install -Dm644 "$o/greetd/session.conf" "$pkgdir/usr/lib/systemd/system/greetd.service.d/70-scottland-session.conf"
   install -Dm644 "$o/helper/org.scottland.session.policy" "$pkgdir/usr/share/polkit-1/actions/org.scottland.session.policy"
   install -Dm755 "$o/hooks/10-fall-back-to-hyprland" "$pkgdir/usr/lib/scottland/early-exit.d/10-fall-back-to-hyprland"
   install -Dm755 "$o/shim/scottland-hyprshim" "$pkgdir/usr/lib/scottland/libexec/scottland-hyprshim"
