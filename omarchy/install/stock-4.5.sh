@@ -6,6 +6,7 @@ echo "Supported by this archive installer: stock Omarchy 4.5.0-3 on x86_64."
 echo "The public archive installer currently serves x86_64 only."
 
 if [[ $(uname -m) != x86_64 || $(pacman -Q omarchy 2>/dev/null) != 'omarchy 4.5.0-3' ]]; then
+  echo "The current Scottland release does not support Omarchy 4.6 yet. Support is coming."
   echo "This installer stops here. No signing key or system packages have been changed."
   echo "See https://github.com/clickety-clacks/scottland#install-and-upgrade-on-omarchy"
   exit 1
