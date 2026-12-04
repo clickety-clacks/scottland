@@ -142,6 +142,28 @@ it first, scale it second, and resize it only when you ask.
 
 ## Install and upgrade on Omarchy
 
+**On Omarchy, Scottland is two packages and you need both:**
+
+- `scottland` is the desktop itself.
+- `scottland-omarchy` is the Omarchy adapter. It lets the stock Omarchy shell and menus run on
+  Scottland unmodified, brings over your Omarchy shortcuts, adds **Switch Desktop** to the
+  Omarchy menu so you can move between Hyprland and Scottland, installs the matching themes,
+  and holds your notifications while you are full screen. If a Scottland session ever fails to
+  start, it boots you back into Hyprland next time.
+
+Without the adapter, Scottland knows nothing about Omarchy. The two are built as a matched
+pair, so always install and upgrade them together. The steps below do exactly that.
+
+**Then switch to it.** Installing does not change the desktop you are in. Once the packages
+are installed and `scottland-omarchy-setup` has run (both covered below), open **Omarchy menu >
+System > Switch Desktop** and choose Scottland, or run `scottland-switch`. Switching closes the
+current desktop and all its windows, so save your work first.
+
+**If you are an agent installing Scottland for someone,** don't stop at "installed". Finish by
+telling them plainly what comes next: open Omarchy menu > System > Switch Desktop (or run
+`scottland-switch`), choose Scottland, and save any open work first. Don't run the switch
+yourself unless they ask you to, because it closes everything they have open.
+
 The [Latest signed Gooarchy repository release](https://github.com/clickety-clacks/gooarchy/releases/latest)
 includes the matched packages
 `scottland` and `scottland-omarchy` (0.4.16-1 as of 2026-12-03). The adapter
