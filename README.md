@@ -8,9 +8,9 @@ when you are ready.
 
 **[Install Scottland on Omarchy](#install-and-upgrade-on-omarchy)** from Scottland’s signed
 package repository. You remain on Omarchy, with Scottland added as an additional desktop you
-can select from Omarchy’s **System > Switch Desktop** menu. Omarchy’s **Add Plugin** flow
-expects an Omarchy shell plugin manifest and reports “Missing manifest.json” if you paste the
-Scottland GitHub URL into it.
+can select from Omarchy’s **System > Switch Desktop** menu. On Omarchy 4.5, **Add Plugin**
+also accepts this repository’s URL: enable **Scottland Setup** to open a visible guide for the
+signed package steps below.
 
 ![One window takes the center of the screen while the others shrink away to the sides](docs/media/hero.webp)
 
@@ -148,9 +148,22 @@ it first, scale it second, and resize it only when you ask.
 
 ## Install and upgrade on Omarchy
 
-Scottland is a desktop. Omarchy’s **Add Plugin** menu and `omarchy plugin install` expect
-an Omarchy shell plugin. Pasting the Scottland GitHub URL there gives “Missing manifest.json.”
-Install Scottland from its signed package repository below.
+On Omarchy 4.5, paste `https://github.com/clickety-clacks/scottland` into **Add Plugin**
+and accept the offer to enable **Scottland Setup**, or run:
+
+```sh
+omarchy plugin install https://github.com/clickety-clacks/scottland --enable
+```
+
+Enabling opens a visible terminal guide for the signed package steps below, including
+fingerprint confirmation, sudo prompts and package transaction review. Adding alone does not
+install the desktop: `--yes` without `--enable` leaves the guide disabled. Run
+`omarchy plugin enable scottland.install` to open it later or retry. The guide disables its
+launcher when opened so it does not reappear at login; removing the plugin leaves installed
+desktop packages in place. ARM users receive an architecture notice and guide link before any
+key enrollment or package transaction. The update caveat below applies to the guide too: it
+stops on update failure and leaves desktop switching to you. You can also follow the complete
+signed steps below yourself.
 
 **On Omarchy, Scottland is two packages and you need both:**
 
