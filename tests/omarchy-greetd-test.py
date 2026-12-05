@@ -177,7 +177,19 @@ user = 'greeter'
         esac
     ''')
     command("bin/stat", 'echo 1000')
-    command("bin/runuser", 'echo "as-user $*"; exit "${CLOSE_STATUS:-0}"')
+    command("bin/runuser", 'echo "as-user $*"; shift 3; exec "$@"')
+    command("bin/hyprctl", '''
+        [[ $XDG_RUNTIME_DIR == /test/runtime && $HYPRLAND_INSTANCE_SIGNATURE == test_instance ]] || exit 3
+        case $1 in
+          clients) echo "enumerate" >>/test/runtime/close-events; echo '[{"address":"0x10"}]' ;;
+          dispatch)
+            [[ $2 == 'hl.dsp.window.close({ window = "address:0x10" })' ]] || exit 4
+            echo "dispatch" >>/test/runtime/close-events
+            if [[ ${CLOSE_STATUS:-0} == 1 ]]; then echo "transport error"; exit 1; fi
+            echo "${CLOSE_REPLY:-ok}" ;;
+          *) exit 2 ;;
+        esac
+    ''')
     command("bin/systemd-run", 'echo "queue $*"')
     command("bin/systemctl", '''
         if [[ $1 == is-active && $2 == --quiet && $3 == greetd.service ]]; then
@@ -185,6 +197,7 @@ user = 'greeter'
         elif [[ $1 == is-active || $2 == is-active ]]; then
             exit 1
         fi
+        echo "manager $*" >>/test/runtime/close-events
         echo "manager $*"
     ''')
     instance = runtime / "hypr/test_instance"
@@ -219,16 +232,22 @@ user = 'greeter'
                 fi
                 [[ "$output" == 'Scottland: cannot identify the outgoing Hyprland session' ]]
                 [[ $(cat /test/runtime/selected) == hyprland ]]
-                if output=$(CLOSE_STATUS=1 bash /test/helper relogin tester greetd c1 test_instance 2>&1); then
-                    exit 1
-                fi
-                [[ "$output" == 'as-user '* && "$output" != *'manager '* ]]
-                [[ $(cat /test/runtime/selected) == hyprland ]]
+                for failure in CLOSE_STATUS=1 'CLOSE_REPLY=dispatcher-error'; do
+                    : >/test/runtime/close-events
+                    if output=$(env "$failure" bash /test/helper relogin tester greetd c1 test_instance 2>&1); then
+                        exit 1
+                    fi
+                    [[ "$output" == *'Hyprland rejected a window close'* ]]
+                    [[ $(cat /test/runtime/close-events) == $'enumerate\ndispatch' ]]
+                    [[ $(cat /test/runtime/selected) == hyprland ]]
+                done
                 reverse_queue=$(PKEXEC_UID=1000 bash /test/helper switch hyprland close c1 test_instance)
                 [[ "$reverse_queue" == *' relogin tester greetd' ]]
+                : >/test/runtime/close-events
                 relogin=$(bash /test/helper relogin tester greetd c1 test_instance)
-                [[ "$relogin" == 'as-user -u tester -- env XDG_RUNTIME_DIR=/test/runtime HYPRLAND_INSTANCE_SIGNATURE=test_instance /usr/bin/omarchy-hyprland-window-close-all'* ]]
+                [[ "$relogin" == 'as-user -u tester -- env XDG_RUNTIME_DIR=/test/runtime HYPRLAND_INSTANCE_SIGNATURE=test_instance /usr/bin/bash -s'* ]]
                 [[ "$relogin" == *$'manager stop greetd\n'*'manager start greetd' ]]
+                [[ $(cat /test/runtime/close-events) == $'enumerate\ndispatch\nmanager '* ]]
                 [[ $(cat /test/runtime/selected) == scottland-* ]]
                 if output=$(bash /test/helper relogin tester greetd c1 '../bad' 2>&1); then
                     exit 1

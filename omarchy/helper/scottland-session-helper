@@ -49,6 +49,26 @@ outgoing_hyprland_session() {
   printf '%s\n' "$active"
 }
 
+close_hyprland_windows() {
+  # The stock close-all script can exit successfully after a failed batch.
+  # Require every close dispatch to succeed before committing the relogin.
+  runuser -u "$user_name" -- env XDG_RUNTIME_DIR="/run/user/$uid" HYPRLAND_INSTANCE_SIGNATURE="$1" \
+    /usr/bin/bash -s <<'CLOSE_WINDOWS'
+set -euo pipefail
+requests=$(hyprctl clients -j | jq -r '
+  .[] | .address | select(length > 0) |
+  "hl.dsp.window.close({ window = " + ("address:" + . | @json) + " })"
+')
+[[ -n $requests ]] || exit 0
+while IFS= read -r request; do
+  if ! reply=$(hyprctl dispatch "$request") || [[ $reply != ok ]]; then
+    printf 'Scottland: Hyprland rejected a window close: %s\n' "$reply" >&2
+    exit 1
+  fi
+done <<<"$requests"
+CLOSE_WINDOWS
+}
+
 # Stop the user's graphical-session targets and wait until they are down, so the next desktop's
 # session manager (uwsm refuses to start while one is active) finds a clean slate.
 stop_user_session_targets() {
@@ -120,8 +140,7 @@ if [[ ${1:-} == relogin || ${1:-} == fallback-relogin ]]; then
     uid=$(id -u "$user_name")
     outgoing_hyprland_session "$4" "$signature" >/dev/null ||
       { echo "Scottland: cannot identify the outgoing Hyprland session" >&2; exit 1; }
-    runuser -u "$user_name" -- env XDG_RUNTIME_DIR="/run/user/$uid" HYPRLAND_INSTANCE_SIGNATURE="$signature" \
-      /usr/bin/omarchy-hyprland-window-close-all
+    close_hyprland_windows "$signature"
     sleep 1
     target=scottland
     set_greetd_boot
