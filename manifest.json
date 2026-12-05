@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 1,
+  "id": "scottland.install",
+  "name": "Scottland Setup",
+  "version": "1.0.0",
+  "description": "Open guided signed-package setup for the Scottland desktop. Enabling opens a terminal; adding alone installs no desktop packages.",
+  "kinds": [
+    "service"
+  ],
+  "entryPoints": {
+    "service": "omarchy/install/Service.qml"
+  }
+}

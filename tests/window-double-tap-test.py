@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""WK15/16: physical hint presses with human dwell and repeat timing.
+"""WK9/WK15/16: physical hint presses with widget-start resume and repeat timing.
 
 A double-tap is two final-key releases within the interval (2026-10-07). A repeat pressed
 inside the interval but released after it is an ordinary press, never the rail."""

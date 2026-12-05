@@ -9,8 +9,9 @@ when you are ready.
 **[Install Scottland on Omarchy](#install-and-upgrade-on-omarchy)** from Scottland’s signed
 package repository. Current Omarchy support is 4.5 on x86_64. Your Omarchy installation
 stays in place; Scottland is an additional desktop you can choose from Omarchy’s
-**System > Switch Desktop** menu. On Omarchy 4.5, **Add Plugin** opens a guided setup entry
-when you enable it; adding the entry alone does not install the desktop packages.
+**System > Switch Desktop** menu. On Omarchy 4.5 x86_64, **Add Plugin** accepts this
+repository’s URL; enable **Scottland Setup** to open the visible guide. Adding the entry alone
+does not install the desktop packages.
 
 ![One window takes the center of the screen while the others shrink away to the sides](docs/media/hero.webp)
 
@@ -213,20 +214,25 @@ and [v0.4.16-rc1 release notes](https://github.com/clickety-clacks/scottland/rel
 include the tested direct-download route with signature and hash checks, `pacman -U`, adapter
 setup and switch instructions.
 
-**Stock x86_64 Omarchy 4.5.0-3:** use the [verified signed-archive script](https://github.com/clickety-clacks/scottland/blob/0ca63c4ed43d596c476e7b95b443369c5a15e24a/omarchy/install/stock-4.5.sh)
-to install without a full system update or adding a repository to `pacman.conf`. Download and
-inspect it, then run it:
+**Stock x86_64 Omarchy 4.5.0-3:** Scottland Setup uses the [tested signed-archive script](omarchy/install/stock-4.5.sh)
+to install without a full system update or adding a repository to `pacman.conf`. For manual setup,
+download and inspect that script from the current main commit, then run it:
 
 ```sh
 curl --fail --location --output stock-4.5.sh \
-  https://raw.githubusercontent.com/clickety-clacks/scottland/0ca63c4ed43d596c476e7b95b443369c5a15e24a/omarchy/install/stock-4.5.sh
+  https://raw.githubusercontent.com/clickety-clacks/scottland/950e5defcc889cac733f9c9e7b6a9cf335117894/omarchy/install/stock-4.5.sh
 less stock-4.5.sh
 bash stock-4.5.sh
 ```
 
-The script checks the Omarchy and expected package versions and signing-key fingerprint, asks
-before trusting the key and installing packages, and sets up the adapter. It does not switch
-desktops. When it finishes, continue at step 6 to choose Scottland.
+The script first checks that you are on stock x86_64 Omarchy 4.5.0-3. It shows and verifies
+the signing-key fingerprint and asks before enrolling the key. If an installed dependency has
+a different version, it stops before the package transaction. It does not run `omarchy update`
+or switch desktops. Save your work before switching; when setup finishes, continue at step 6.
+
+**Other Omarchy 4.5 x86_64 systems, and later repository upgrades:** use the signed
+repository steps below. The known update conflict applies to this route; do not continue
+after a failed update. The archive setup above is specific to its stated baseline.
 
 1. Download Gooarchy’s public signing key and display its fingerprint:
 

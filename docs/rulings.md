@@ -78,6 +78,12 @@ Started 2026-10-04; earlier rulings from 2026-10-03/04 are back-filled from the 
 | 2026-10-13 | the user's saved Settings values (`hint_background_opacity = 80`, `window_mode_tint = 17.5`) set their fresh-install and Settings Defaults values, superseding the 2026-10-07 defaults of 21% and 7%; both controls retain their 0–100% ranges and separate behavior. | WK42, WK38, S23, S14 |
 | 2026-10-15 | Active Window-mode filter exclusion makes nonmatching windows and widgets fully transparent even when a per-window opacity override is retained; clearing or exiting the filter restores the override. The above-window tint layer follows the same exclusion. | A20 |
 
+## Pointer and touchpad gestures
+
+| Date | Ruling | Where |
+|---|---|---|
+| 2026-11-04 | “I meant what I said on 10-06, and meant mouse middle button drag: that should move the window not resize it.” Three-finger touchpad click-drag resizes around the center; three-finger drag without a click moves; an ordinary mouse middle-button drag moves; a quick middle click reaches the app; pen and tablet behavior is unchanged. This corrects the 10-06 R7 interpretation that replaced touchpad resize. | L23, L24; touchpad_gestures |
+
 ## Window mode keys
 
 | Date | Ruling | Where |
@@ -173,6 +179,7 @@ Specified in windowing-keys.md WK36 and WP1.
 | 10-05 | The adapter brings over Omarchy's touchpad scroll speeds: the global touchpad scroll_factor and the per-app scroll_touchpad rules from the user's effective config, updating live; core gets a generic per-app touchpad scroll speed (config-driven app-id matching, no named apps) and alone keeps its current default. Nothing else from the audit's third group. | L17, O28; docs/adapter-gaps.md AG22/AG07 |
 | 10-06 | Screen sharing for Omarchy-adapter users: the adapter's setup builds and installs Gooarchy's patched xdg-desktop-portal-wlr package, replacing Arch's, and reports the replacement. Note for later: once Gooarchy has a package repository, this must migrate to installing from it. | O29; docs/adapter-gaps.md AG02; Gooarchy docs/xdg-desktop-portal-wlr.md |
 | 10-06 | Don't send the xdg-desktop-portal-wlr fixes upstream: we maintain our own public fork (clickety-clacks/xdg-desktop-portal-wlr), the fixes as commits on a branch from the 0.8.4 tag, tagged releases. At the very top of its README, and in CONTRIBUTING.md: AI-written submissions are welcome, but too many AI-written submissions that fail our adversarial review may result in a ban on having submissions accepted. Gooarchy's package builds from the fork's release. Supersedes "get the fixes accepted upstream" and "only until upstream releases them" in the 10-05 screen-sharing ruling. | AG02; Gooarchy docs/xdg-desktop-portal-wlr.md |
+| 10-06 | Agent skills: the core `scottland` skill covers Scottland itself and stands alone. product owner: "this should definitely cover scottland specific things. also it should probably not recommend omarchy-related things"; "in the distro scottland stands alone". | E6 |
 | 10-09 | Translate Omarchy’s existing screensaver window rule so only org.omarchy.screensaver opens fullscreen in Scottland; preserve ordinary windows, keep Omarchy unmodified, and document untranslated focus/cursor rules. Physical-screen acceptance follows merge. | the user’s make-full-screen choice, AG19, adapter L2 |
 | 10-13 | Confirm AG19 question 4 after observing the Omarchy screensaver open windowed in Scottland 0.3: the mapped `org.omarchy.screensaver` must open fullscreen, while ordinary windows remain windowed. Keep Omarchy unmodified; leave focus and cursor rules untranslated. | the user’s direct ruling, AG19 question 4, `tests/omarchy-shim-test.py`, adapter L2 |
 

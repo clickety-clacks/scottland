@@ -88,6 +88,16 @@ tar --format=pax -cf "$CASE_ROOT/payload.tar" -C "$pkgdir" .
             theme_prefix = "usr/share/scottland-omarchy/themes/"
             self.assertEqual(members[theme_prefix.rstrip("/")].mode, 0o755)
             expected = {str(p.relative_to(themes)) for p in themes.rglob("*")}
+            previews = list(themes.glob("*/preview.webp"))
+            expected.update(str(path.relative_to(themes)) for path in previews)
+            for preview in previews:
+                member = members[theme_prefix + str(preview.relative_to(themes))]
+                self.assertTrue(member.issym())
+                self.assertEqual(member.linkname, os.readlink(preview))
+                self.assertEqual(member.mode, 0o777)
+            commons = members["usr/share/scottland/switch-dialog/Commons"]
+            self.assertTrue(commons.issym())
+            self.assertEqual(commons.linkname, "/usr/share/omarchy/shell/Commons")
             actual = {p.removeprefix(theme_prefix) for p in members
                       if p.startswith(theme_prefix)}
             self.assertEqual(actual, expected)
