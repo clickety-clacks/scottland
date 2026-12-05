@@ -3,6 +3,7 @@
 import os
 import runpy
 import shutil
+import socket
 import subprocess
 import tempfile
 import tomllib
@@ -158,4 +159,51 @@ user = 'greeter'
         """,
     ], check=True)
 
-print("greetd live greeter refresh, both authentication projections, SDDM migration, authenticated one-shot notices, stock replacement and package removal passed")
+    switch = ROOT / "omarchy/bin/scottland-switch"
+    helper = (ROOT / "omarchy/helper/scottland-session-helper").read_text()
+    helper = helper.replace("/var/lib/scottland/greetd-selection", "/test/runtime/selected")
+    helper = helper.replace('runtime="/run/user/$uid"', 'runtime="/test/runtime"')
+    (root / "helper").write_text(helper)
+    command("bin/omarchy-hyprland-window-close-all", 'kill -HUP "$PPID"')
+    command("bin/pkexec", 'echo "authorize $*"')
+    command("bin/id", 'if [[ $1 == -nu ]]; then echo tester; else echo 1000; fi')
+    command("bin/loginctl", 'echo 1000')
+    command("bin/runuser", 'echo "as-user $*"')
+    command("bin/systemd-run", 'echo "queue $*"')
+    command("bin/systemctl", '''
+        if [[ $1 == is-active && $2 == --quiet && $3 == greetd.service ]]; then
+            exit 0
+        elif [[ $1 == is-active || $2 == is-active ]]; then
+            exit 1
+        fi
+        echo "manager $*"
+    ''')
+    instance = runtime / "hypr/test_instance"
+    instance.mkdir(parents=True)
+    with socket.socket(socket.AF_UNIX) as ipc:
+        ipc.bind(str(instance / ".socket.sock"))
+        subprocess.run([
+            "bwrap", "--unshare-all", "--uid", "0", "--die-with-parent", "--clearenv",
+            "--ro-bind", "/usr", "/usr", "--symlink", "usr/lib", "/lib",
+            "--symlink", "usr/lib", "/lib64", "--symlink", "usr/bin", "/bin",
+            "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp",
+            "--bind", temp, "/test", "--ro-bind", str(switch), "/switch",
+            "--setenv", "PATH", "/test/bin:/usr/bin", "--setenv", "HOME", "/tmp",
+            "--setenv", "XDG_SESSION_ID", "c1", "--setenv", "HYPRLAND_INSTANCE_SIGNATURE", "test_instance",
+            "--setenv", "SCOTTLAND_HOOKS", "/test/no-hooks", "/usr/bin/bash", "-euc", """
+                forward=$(XDG_CURRENT_DESKTOP=Hyprland /switch --to scottland)
+                [[ "$forward" == 'authorize /usr/lib/scottland/scottland-session-helper switch scottland close c1 test_instance' ]]
+                reverse=$(XDG_CURRENT_DESKTOP=Scottland /switch --to hyprland)
+                [[ "$reverse" == 'authorize /usr/lib/scottland/scottland-session-helper switch hyprland close c1' ]]
+                queued=$(PKEXEC_UID=1000 bash /test/helper switch scottland close c1 test_instance)
+                [[ "$queued" == *' relogin tester greetd test_instance' ]]
+                reverse_queue=$(PKEXEC_UID=1000 bash /test/helper switch hyprland close c1 test_instance)
+                [[ "$reverse_queue" == *' relogin tester greetd' ]]
+                relogin=$(bash /test/helper relogin tester greetd test_instance)
+                [[ "$relogin" == 'as-user -u tester -- env XDG_RUNTIME_DIR=/test/runtime HYPRLAND_INSTANCE_SIGNATURE=test_instance /usr/bin/omarchy-hyprland-window-close-all'* ]]
+                [[ "$relogin" == *$'manager stop greetd\n'*'manager start greetd' ]]
+                [[ $(bash /test/helper relogin tester greetd '../bad') != *'as-user '* ]]
+            """,
+        ], check=True)
+
+print("greetd projection, migration, notices, stock replacement, removal and authorized window-close ordering passed")

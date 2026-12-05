@@ -2,7 +2,7 @@
 # Root helper for scottland-switch, run through pkexec (polkit: active local session only).
 # Accepts only fixed verbs so it cannot be used to run arbitrary commands as root.
 #
-#   switch <scottland|hyprland> close [session-id]
+#   switch <scottland|hyprland> close [session-id] [hyprland-instance]
 #       set the autologin session; if the target is already running, switch to it and end the
 #       caller's session, otherwise restart the login manager so autologin starts the target.
 #       Switching always closes the caller's desktop; "close" is the only mode.
@@ -81,11 +81,21 @@ if [[ ${1:-} == relogin || ${1:-} == fallback-relogin ]]; then
     fallback_relogin
     exit 0
   fi
+  manager=${3:-sddm}
+  case $manager in sddm|greetd) ;; *) exit 2 ;; esac
+  signature=${4:-}
+  if [[ $manager == greetd && $signature =~ ^[a-zA-Z0-9_-]+$ ]]; then
+    uid=$(id -u "$user_name")
+    runtime="/run/user/$uid"
+    if [[ -S $runtime/hypr/$signature/.socket.sock ]]; then
+      runuser -u "$user_name" -- env XDG_RUNTIME_DIR="$runtime" HYPRLAND_INSTANCE_SIGNATURE="$signature" \
+        /usr/bin/omarchy-hyprland-window-close-all || true
+      sleep 1
+    fi
+  fi
   # Stop the session services while the outgoing desktop is still up, so they exit cleanly
   # (apps like 1Password crash if their display vanishes first), then end it and start fresh.
   stop_user_session_targets
-  manager=${3:-sddm}
-  case $manager in sddm|greetd) ;; *) exit 2 ;; esac
   systemctl stop "$manager"
   stop_user_session_targets
   systemctl start "$manager"
@@ -144,7 +154,7 @@ set_greetd_boot() {
 
 queue_relogin() {
   systemd-run --no-block --collect --quiet --unit="scottland-relogin-$(date +%s)" \
-    /usr/lib/scottland/scottland-session-helper relogin "$user_name" "$1"
+    /usr/lib/scottland/scottland-session-helper relogin "$user_name" "$@"
 }
 
 # When Omarchy uses greetd, the derived login entry handles unsupported versions
@@ -155,7 +165,11 @@ if [[ ${1:-} == boot || ${1:-} == switch ]] && systemctl is-active --quiet greet
   fi
   set_greetd_boot
   if [[ $1 == switch ]]; then
-    queue_relogin greetd
+    if [[ $target == scottland && -n $source_session && ${5:-} =~ ^[a-zA-Z0-9_-]+$ ]]; then
+      queue_relogin greetd "$5"
+    else
+      queue_relogin greetd
+    fi
   fi
   exit 0
 fi
