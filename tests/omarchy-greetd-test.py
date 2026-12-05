@@ -162,13 +162,22 @@ user = 'greeter'
     switch = ROOT / "omarchy/bin/scottland-switch"
     helper = (ROOT / "omarchy/helper/scottland-session-helper").read_text()
     helper = helper.replace("/var/lib/scottland/greetd-selection", "/test/runtime/selected")
-    helper = helper.replace('runtime="/run/user/$uid"', 'runtime="/test/runtime"')
+    helper = helper.replace("/run/user/$uid", "/test/runtime")
     (root / "helper").write_text(helper)
     command("bin/omarchy-hyprland-window-close-all", 'kill -HUP "$PPID"')
     command("bin/pkexec", 'echo "authorize $*"')
     command("bin/id", 'if [[ $1 == -nu ]]; then echo tester; else echo 1000; fi')
-    command("bin/loginctl", 'echo 1000')
-    command("bin/runuser", 'echo "as-user $*"')
+    command("bin/loginctl", '''
+        case "$1:$4" in
+          show-seat:ActiveSession) echo c1 ;;
+          show-session:User) echo "${SESSION_UID:-1000}" ;;
+          show-session:Type) echo wayland ;;
+          show-session:Desktop) echo Hyprland ;;
+          *) exit 1 ;;
+        esac
+    ''')
+    command("bin/stat", 'echo 1000')
+    command("bin/runuser", 'echo "as-user $*"; exit "${CLOSE_STATUS:-0}"')
     command("bin/systemd-run", 'echo "queue $*"')
     command("bin/systemctl", '''
         if [[ $1 == is-active && $2 == --quiet && $3 == greetd.service ]]; then
@@ -193,16 +202,38 @@ user = 'greeter'
             "--setenv", "SCOTTLAND_HOOKS", "/test/no-hooks", "/usr/bin/bash", "-euc", """
                 forward=$(XDG_CURRENT_DESKTOP=Hyprland /switch --to scottland)
                 [[ "$forward" == 'authorize /usr/lib/scottland/scottland-session-helper switch scottland close c1 test_instance' ]]
+                unset XDG_SESSION_ID
+                forward=$(XDG_CURRENT_DESKTOP=Hyprland /switch --to scottland)
+                [[ "$forward" == 'authorize /usr/lib/scottland/scottland-session-helper switch scottland close  test_instance' ]]
+                export XDG_SESSION_ID=c1
                 reverse=$(XDG_CURRENT_DESKTOP=Scottland /switch --to hyprland)
                 [[ "$reverse" == 'authorize /usr/lib/scottland/scottland-session-helper switch hyprland close c1' ]]
+                echo hyprland >/test/runtime/selected
                 queued=$(PKEXEC_UID=1000 bash /test/helper switch scottland close c1 test_instance)
-                [[ "$queued" == *' relogin tester greetd test_instance' ]]
+                [[ "$queued" == *' relogin tester greetd c1 test_instance' ]]
+                missing_id=$(PKEXEC_UID=1000 bash /test/helper switch scottland close '' test_instance)
+                [[ "$missing_id" == *' relogin tester greetd c1 test_instance' ]]
+                [[ $(cat /test/runtime/selected) == hyprland ]]
+                if output=$(SESSION_UID=1001 PKEXEC_UID=1000 bash /test/helper switch scottland close '' test_instance 2>&1); then
+                    exit 1
+                fi
+                [[ "$output" == 'Scottland: cannot identify the outgoing Hyprland session' ]]
+                [[ $(cat /test/runtime/selected) == hyprland ]]
+                if output=$(CLOSE_STATUS=1 bash /test/helper relogin tester greetd c1 test_instance 2>&1); then
+                    exit 1
+                fi
+                [[ "$output" == 'as-user '* && "$output" != *'manager '* ]]
+                [[ $(cat /test/runtime/selected) == hyprland ]]
                 reverse_queue=$(PKEXEC_UID=1000 bash /test/helper switch hyprland close c1 test_instance)
                 [[ "$reverse_queue" == *' relogin tester greetd' ]]
-                relogin=$(bash /test/helper relogin tester greetd test_instance)
+                relogin=$(bash /test/helper relogin tester greetd c1 test_instance)
                 [[ "$relogin" == 'as-user -u tester -- env XDG_RUNTIME_DIR=/test/runtime HYPRLAND_INSTANCE_SIGNATURE=test_instance /usr/bin/omarchy-hyprland-window-close-all'* ]]
                 [[ "$relogin" == *$'manager stop greetd\n'*'manager start greetd' ]]
-                [[ $(bash /test/helper relogin tester greetd '../bad') != *'as-user '* ]]
+                [[ $(cat /test/runtime/selected) == scottland-* ]]
+                if output=$(bash /test/helper relogin tester greetd c1 '../bad' 2>&1); then
+                    exit 1
+                fi
+                [[ "$output" == 'Scottland: cannot identify the outgoing Hyprland session' ]]
             """,
         ], check=True)
 
