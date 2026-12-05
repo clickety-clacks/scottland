@@ -31,9 +31,9 @@ trap cleanup EXIT
 trap 'exit 143' INT TERM
 
 # This checkout's helpers, with stand-ins the test switches by creating files in $hooks/switch:
-# - libexec/scottland-ctl serves windows.json for `windows --json` (a window listing that says
+# - The scottland-ctl stand-in serves windows.json for `windows --json` (a window listing that says
 #   which output draws each window), fails it when there is none (a listing that cannot say), and
-#   runs the real one for everything else.
+#   runs the real one for everything else. A switch also exercises the real window list.
 # - stubs/ comes first on the session's PATH: grim refuses a capture (switch/grim-refuse), the
 #   screen recorder is tests/capture-recorder.py (a virtual output has no screen to record),
 #   ffmpeg fails the recording's processing pass (switch/ffmpeg-fail-processing), and xdg-open
@@ -41,8 +41,8 @@ trap 'exit 143' INT TERM
 #   run scottland-capture by name, so it is there too.
 cp -a build/hooks "$hooks"
 real_ctl=$(readlink -f build/hooks/libexec/scottland-ctl)
-rm "$hooks/libexec/scottland-ctl"
-cat >"$hooks/libexec/scottland-ctl" <<CTL
+mkdir -p "$hooks/stubs" "$hooks/switch" "$hooks/raw"
+cat >"$hooks/stubs/scottland-ctl" <<CTL
 #!/bin/sh
 if [ ! -e '$hooks/switch/real-window-list' ] && [ "\$1" = windows ] && [ "\${2:-}" = --json ]; then
   [ -f '$hooks/windows.json' ] || { echo 'stand-in: no window listing' >&2; exit 1; }
@@ -50,7 +50,6 @@ if [ ! -e '$hooks/switch/real-window-list' ] && [ "\$1" = windows ] && [ "\${2:-
 fi
 exec '$real_ctl' "\$@"
 CTL
-mkdir -p "$hooks/stubs" "$hooks/switch" "$hooks/raw"
 cat >"$hooks/stubs/grim" <<GRIM
 #!/bin/sh
 [ -e '$hooks/switch/grim-refuse' ] && { echo 'stand-in: screen capture refused' >&2; exit 1; }
@@ -73,7 +72,7 @@ cat >"$hooks/stubs/xdg-open" <<OPEN
 #!/bin/sh
 printf '%s\n' "\$*" >>'$hooks/xdg-open.log'
 OPEN
-chmod +x "$hooks/libexec/scottland-ctl" "$hooks"/stubs/*
+chmod +x "$hooks"/stubs/*
 ln -s "$hooks/libexec/scottland-capture" "$hooks/stubs/scottland-capture"
 
 export SCOTTLAND_TEST_HOOKS=$hooks SCOTTLAND_TEST_PATH=$hooks/stubs
