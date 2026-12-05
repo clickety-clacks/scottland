@@ -2,7 +2,7 @@
 # Root helper for scottland-switch, run through pkexec (polkit: active local session only).
 # Accepts only fixed verbs so it cannot be used to run arbitrary commands as root.
 #
-#   switch <scottland|hyprland> close [session-id]
+#   switch <scottland|hyprland> close [session-id] [hyprland-instance]
 #       set the autologin session; if the target is already running, switch to it and end the
 #       caller's session, otherwise restart the login manager so autologin starts the target.
 #       Switching always closes the caller's desktop; "close" is the only mode.
@@ -15,6 +15,68 @@ set -euo pipefail
 
 conf=/etc/sddm.conf.d/zz-scottland.conf
 fallback_conf=/etc/sddm.conf.d/zzzz-scottland-once.conf
+greetd_selection=/var/lib/scottland/greetd-selection
+
+set_greetd_boot() {
+  local value
+  case $target in
+    scottland) value="scottland-$(cat /proc/sys/kernel/random/uuid)" ;;
+    hyprland) value=hyprland ;;
+    *) exit 2 ;;
+  esac
+  install -d -m 0755 "${greetd_selection%/*}"
+  printf '%s\n' "$value" >"$greetd_selection.tmp"
+  mv -- "$greetd_selection.tmp" "$greetd_selection"
+}
+
+# A terminal or UWSM app may omit XDG_SESSION_ID. The active local seat
+# and the user's sole Hyprland socket must identify the outgoing desktop.
+outgoing_hyprland_session() {
+  local requested=$1 signature=$2 active socket
+  local -a sockets=()
+  [[ $signature =~ ^[a-zA-Z0-9_-]+$ ]] || return 1
+  active=$(loginctl show-seat seat0 -p ActiveSession --value) || return 1
+  [[ $active =~ ^[A-Za-z0-9]+$ && ( -z $requested || $requested == "$active" ) ]] || return 1
+  [[ $(loginctl show-session "$active" -p User --value) == "$uid" &&
+     $(loginctl show-session "$active" -p Type --value) == wayland &&
+     $(loginctl show-session "$active" -p Desktop --value) == Hyprland ]] || return 1
+  for socket in "/run/user/$uid"/hypr/*/.socket.sock; do
+    [[ -S $socket ]] && sockets+=("$socket")
+  done
+  [[ ${#sockets[@]} -eq 1 &&
+     ${sockets[0]} == "/run/user/$uid/hypr/$signature/.socket.sock" &&
+     $(stat -c %u -- "${sockets[0]}") == "$uid" ]] || return 1
+  printf '%s\n' "$active"
+}
+
+close_hyprland_windows() {
+  # The stock close-all script can exit successfully after a failed batch.
+  # Require every close dispatch to succeed before committing the relogin.
+  runuser -u "$user_name" -- env XDG_RUNTIME_DIR="/run/user/$uid" HYPRLAND_INSTANCE_SIGNATURE="$1" \
+    /usr/bin/bash -s <<'CLOSE_WINDOWS'
+set -euo pipefail
+if ! requests=$(hyprctl clients -j | jq -ers '
+  if length == 1 and (.[0] | type == "array") and
+     all(.[0][]; type == "object" and (.address | type == "string" and length > 0)) then
+    [.[0][] | .address |
+      "hl.dsp.window.close({ window = " + ("address:" + . | @json) + " })"]
+    | join("\n")
+  else
+    error("expected one Hyprland client array")
+  end
+'); then
+  echo "Scottland: could not enumerate Hyprland windows" >&2
+  exit 1
+fi
+[[ -n $requests ]] || exit 0
+while IFS= read -r request; do
+  if ! reply=$(hyprctl dispatch "$request") || [[ $reply != ok ]]; then
+    printf 'Scottland: Hyprland rejected a window close: %s\n' "$reply" >&2
+    exit 1
+  fi
+done <<<"$requests"
+CLOSE_WINDOWS
+}
 
 # Stop the user's graphical-session targets and wait until they are down, so the next desktop's
 # session manager (uwsm refuses to start while one is active) finds a clean slate.
@@ -74,18 +136,30 @@ fallback_relogin() {
 }
 
 if [[ ${1:-} == relogin || ${1:-} == fallback-relogin ]]; then
-  [[ $EUID -eq 0 && -z ${PKEXEC_UID:-} && ${2:-} =~ ^[a-z_][a-z0-9_-]*$ ]] || { echo "relogin is internal" >&2; exit 2; }
+  [[ $EUID -eq 0 && -z ${PKEXEC_UID:-} && ${2:-} =~ ^[a-z_][a-z0-9_-]*[$]?$ ]] || { echo "relogin is internal" >&2; exit 2; }
   user_name=$2
   if [[ $1 == fallback-relogin ]]; then
     fallback_relogin
     exit 0
   fi
+  manager=${3:-sddm}
+  case $manager in sddm|greetd) ;; *) exit 2 ;; esac
+  if [[ $manager == greetd && $# -gt 3 ]]; then
+    signature=${5:-}
+    uid=$(id -u "$user_name")
+    outgoing_hyprland_session "$4" "$signature" >/dev/null ||
+      { echo "Scottland: cannot identify the outgoing Hyprland session" >&2; exit 1; }
+    close_hyprland_windows "$signature"
+    sleep 1
+    target=scottland
+    set_greetd_boot
+  fi
   # Stop the session services while the outgoing desktop is still up, so they exit cleanly
   # (apps like 1Password crash if their display vanishes first), then end it and start fresh.
   stop_user_session_targets
-  systemctl stop sddm
+  systemctl stop "$manager"
   stop_user_session_targets
-  systemctl start sddm
+  systemctl start "$manager"
   exit 0
 fi
 
@@ -94,6 +168,7 @@ user_name=$(id -nu "$uid")
 target=${2:-}
 mode=${3:-}
 source_session=${4:-}
+requested_session=$source_session
 
 # The caller's own graphical session, if the id given really is one of theirs.
 if [[ -n $source_session ]]; then
@@ -126,6 +201,31 @@ set_boot() {
     "$(session_file)" >"$conf.tmp"
   mv "$conf.tmp" "$conf"
 }
+
+queue_relogin() {
+  systemd-run --no-block --collect --quiet --unit="scottland-relogin-$(date +%s)" \
+    /usr/lib/scottland/scottland-session-helper relogin "$user_name" "$@"
+}
+
+# When Omarchy uses greetd, the derived login entry handles unsupported versions
+# inside the authenticated session. Leave greetd's own configuration and PAM alone.
+if [[ ${1:-} == boot || ${1:-} == switch ]] && systemctl is-active --quiet greetd.service; then
+  if [[ $1 == switch && $mode != close ]]; then
+    exit 2
+  fi
+  if [[ $1 == switch && $target == scottland ]]; then
+    signature=${5:-}
+    source_session=$(outgoing_hyprland_session "$requested_session" "$signature") ||
+      { echo "Scottland: cannot identify the outgoing Hyprland session" >&2; exit 1; }
+    queue_relogin greetd "$source_session" "$signature"
+    exit 0
+  fi
+  set_greetd_boot
+  if [[ $1 == switch ]]; then
+    queue_relogin greetd
+  fi
+  exit 0
+fi
 
 # The user's session on seat0 whose desktop matches the target, if one is running.
 is_scottland_session() {
@@ -180,8 +280,7 @@ case ${1:-} in
       # Restart the login manager so autologin starts the target. It ends this session first;
       # clear the session services before the next desktop starts.
       # Runs as a transient system unit so it survives this session being torn down.
-      systemd-run --no-block --collect --quiet --unit="scottland-relogin-$(date +%s)" \
-        /usr/lib/scottland/scottland-session-helper relogin "$user_name"
+      queue_relogin sddm
     fi ;;
   *)
     echo "usage: scottland-session-helper switch <scottland|hyprland> close [session-id] | boot <scottland|hyprland> | fallback <session-id>" >&2

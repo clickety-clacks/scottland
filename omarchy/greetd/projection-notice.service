@@ -1,0 +1,10 @@
+[Unit]
+Description=Report a Scottland login configuration failure in recovered Omarchy
+After=graphical-session.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/scottland/libexec/scottland-omarchy-compat --notify-projection-failure
+
+[Install]
+WantedBy=graphical-session.target
