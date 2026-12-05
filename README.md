@@ -225,9 +225,9 @@ less stock-4.5.sh
 bash stock-4.5.sh
 ```
 
-The script supports stock Omarchy 4.5.0-3 on x86_64. It checks the exact package baseline
-and signing-key fingerprint, asks before trusting the key and installing packages, and stops
-without changing the key or packages if the baseline differs. It does not run `omarchy update`
+The script first checks that you are on stock x86_64 Omarchy 4.5.0-3. It shows and verifies
+the signing-key fingerprint and asks before enrolling the key. If an installed dependency has
+a different version, it stops before the package transaction. It does not run `omarchy update`
 or switch desktops. Save your work before switching; when setup finishes, continue at step 6.
 
 **Other Omarchy 4.5 x86_64 systems, and later repository upgrades:** use the signed
