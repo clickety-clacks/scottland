@@ -106,6 +106,39 @@ class PublishReleaseTests(unittest.TestCase):
             return "synthetic publish success"
         self.fail(f"unexpected GitHub command: {args}")
 
+    def test_gooarchy_only_receipt_never_contacts_github(self):
+        del self.data["payloads"]["scottland-github"]
+        self.write_report()
+        with patch.object(publisher, "gh") as gh:
+            with self.assertRaisesRegex(ValueError, "does not bind the intended GitHub draft"):
+                publisher.publish("v0.4.16", self.root, self.report)
+            gh.assert_not_called()
+
+    def test_missing_receipt_or_route_never_contacts_github(self):
+        with patch.object(publisher, "gh") as gh:
+            with self.assertRaises(FileNotFoundError):
+                publisher.publish("v0.4.16", self.root, self.report)
+            del self.data["routes"]["add_plugin"]
+            self.write_report()
+            with self.assertRaisesRegex(ValueError, "all four"):
+                publisher.publish("v0.4.16", self.root, self.report)
+            gh.assert_not_called()
+
+    def test_stale_tested_tag_or_different_final_tree_stays_a_draft(self):
+        self.write_report()
+        good = {"sha": self.source_commit, "commit": {"tree": {"sha": self.source_tree}}}
+        wrong_commit = {**good, "sha": "0" * 40}
+        wrong_tree = {**good, "commit": {"tree": {"sha": "0" * 40}}}
+        for responses, message in (
+            ([wrong_commit], "tested tag no longer resolves"),
+            ([good, wrong_tree], "release tag source tree differs"),
+        ):
+            with self.subTest(message=message):
+                with patch.object(publisher, "gh", side_effect=map(json.dumps, responses)) as gh:
+                    with self.assertRaisesRegex(ValueError, message):
+                        publisher.publish("v0.4.16", self.root, self.report)
+                    self.assertTrue(all(call.args[0] == "api" for call in gh.mock_calls))
+
     def test_failed_route_never_contacts_github(self):
         self.data["routes"]["add_plugin"]["result"] = "fail"
         self.write_report()

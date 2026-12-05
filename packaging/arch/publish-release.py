@@ -108,6 +108,9 @@ def verified_candidate(bundle: Path, evidence_path: Path) -> tuple[dict[str, str
                                 archive_sha256=sha, signature_sha256=sig_sha)
         if name == "scottland":
             core_sha = module_digest(archive)
+    if "scottland-github" not in evidence["payloads"]:
+        raise ValueError("VM evidence does not bind the intended GitHub draft archives")
+
     github = {name: {k: v for k, v in row.items() if k != "signature_sha256"}
               for name, row in identities.items()}
     if package_rows(signed["archives"], signed=True) != identities or package_rows(
