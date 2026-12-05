@@ -181,7 +181,10 @@ user = 'greeter'
     command("bin/hyprctl", '''
         [[ $XDG_RUNTIME_DIR == /test/runtime && $HYPRLAND_INSTANCE_SIGNATURE == test_instance ]] || exit 3
         case $1 in
-          clients) echo "enumerate" >>/test/runtime/close-events; echo '[{"address":"0x10"}]' ;;
+          clients)
+            echo "enumerate" >>/test/runtime/close-events
+            default='[{"address":"0x10"}]'
+            echo "${CLIENT_REPLY-$default}" ;;
           dispatch)
             [[ $2 == 'hl.dsp.window.close({ window = "address:0x10" })' ]] || exit 4
             echo "dispatch" >>/test/runtime/close-events
@@ -241,6 +244,19 @@ user = 'greeter'
                     [[ $(cat /test/runtime/close-events) == $'enumerate\ndispatch' ]]
                     [[ $(cat /test/runtime/selected) == hyprland ]]
                 done
+                for invalid in '' '{}' '[] []' '[' '[{}]' '[null]' '[{"address":""}]'; do
+                    : >/test/runtime/close-events
+                    if output=$(CLIENT_REPLY="$invalid" bash /test/helper relogin tester greetd c1 test_instance 2>&1); then
+                        exit 1
+                    fi
+                    [[ "$output" == *'could not enumerate Hyprland windows'* ]]
+                    [[ $(cat /test/runtime/close-events) == enumerate ]]
+                    [[ $(cat /test/runtime/selected) == hyprland ]]
+                done
+                : >/test/runtime/close-events
+                CLIENT_REPLY='[]' bash /test/helper relogin tester greetd c1 test_instance >/dev/null
+                [[ $(cat /test/runtime/close-events) == $'enumerate\nmanager '* ]]
+                [[ $(cat /test/runtime/selected) == scottland-* ]]
                 reverse_queue=$(PKEXEC_UID=1000 bash /test/helper switch hyprland close c1 test_instance)
                 [[ "$reverse_queue" == *' relogin tester greetd' ]]
                 : >/test/runtime/close-events

@@ -55,10 +55,19 @@ close_hyprland_windows() {
   runuser -u "$user_name" -- env XDG_RUNTIME_DIR="/run/user/$uid" HYPRLAND_INSTANCE_SIGNATURE="$1" \
     /usr/bin/bash -s <<'CLOSE_WINDOWS'
 set -euo pipefail
-requests=$(hyprctl clients -j | jq -r '
-  .[] | .address | select(length > 0) |
-  "hl.dsp.window.close({ window = " + ("address:" + . | @json) + " })"
-')
+if ! requests=$(hyprctl clients -j | jq -ers '
+  if length == 1 and (.[0] | type == "array") and
+     all(.[0][]; type == "object" and (.address | type == "string" and length > 0)) then
+    [.[0][] | .address |
+      "hl.dsp.window.close({ window = " + ("address:" + . | @json) + " })"]
+    | join("\n")
+  else
+    error("expected one Hyprland client array")
+  end
+'); then
+  echo "Scottland: could not enumerate Hyprland windows" >&2
+  exit 1
+fi
 [[ -n $requests ]] || exit 0
 while IFS= read -r request; do
   if ! reply=$(hyprctl dispatch "$request") || [[ $reply != ok ]]; then
