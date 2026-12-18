@@ -1,0 +1,6 @@
+#!/bin/sh
+# Keep the live greetd command usable if the adapter is removed before relogin.
+if [ -x /usr/lib/scottland/greetd/start-greetd ]; then
+  exec /usr/lib/scottland/greetd/start-greetd --greeter "$@"
+fi
+exec /usr/share/omarchy/default/splash/greeter "$@"

@@ -1,0 +1,27 @@
+#!/bin/bash
+# Stock greetd authenticates the user before entering this session.
+set -euo pipefail
+
+native=/usr/share/omarchy/default/splash/login-session
+compat=/usr/lib/scottland/libexec/scottland-omarchy-compat
+selection=/var/lib/scottland/greetd-selection
+state="${XDG_STATE_HOME:-$HOME/.local/state}/scottland"
+recovered=$state/greetd-recovered
+
+if [[ -x $compat && -r $selection ]]; then
+  selected=$(cat -- "$selection" 2>/dev/null || true)
+  if [[ $selected == scottland-* ]] &&
+     [[ ! -r $recovered || $(<"$recovered") != "$selected" ]]; then
+    if "$compat" --check; then
+      exec /usr/bin/start-scottland
+    fi
+    # Clear this selection locally before handing the authenticated session to
+    # Omarchy. A later explicit choice of Scottland has a new selection token.
+    if mkdir -p -- "$state" && printf '%s\n' "$selected" >"$recovered"; then
+      if [[ -n ${XDG_SESSION_ID:-} ]]; then
+        systemd-run --user --collect --quiet "$compat" --notify-in-session "$XDG_SESSION_ID" || true
+      fi
+    fi
+  fi
+fi
+exec "$native"

@@ -40,10 +40,39 @@ case ${1:---check} in
   --notify)
     notify ;;
   --notify-in-session)
-    # The helper schedules this only after SDDM opens the fallback PAM session.
+    # A fallback notice belongs to the recovered authenticated login only.
     gdbus wait --session --timeout 20 org.freedesktop.Notifications || true
     # If that session already ended, a later login must not get its notice.
-    [[ $(loginctl show-session "${2:?}" -p Service --value 2>/dev/null) == sddm-autologin ]] || exit 0
+    case $(loginctl show-session "${2:?}" -p Service --value 2>/dev/null) in
+      sddm-autologin|omarchy-login) ;;
+      *) exit 0 ;;
+    esac
+    notify ;;
+  --notify-projection-failure)
+    selection=/var/lib/scottland/greetd-selection
+    [[ -r $selection ]] || exit 0
+    selected=$(<"$selection")
+    [[ $selected == scottland-* ]] || exit 0
+    failed=false
+    for marker in /run/scottland-greetd/config-failed /run/scottland-greetd/greeter-status/failed; do
+      if [[ -r $marker && $(<"$marker") == "$selected" ]]; then
+        failed=true
+      fi
+    done
+    "$failed" || exit 0
+    sid=$(loginctl show-user "$UID" -p Display --value 2>/dev/null) || exit 0
+    [[ -n $sid && $(loginctl show-session "$sid" -p Service --value 2>/dev/null) == omarchy-login ]] || exit 0
+    state="${XDG_STATE_HOME:-$HOME/.local/state}/scottland"
+    recovered=$state/greetd-recovered
+    [[ ! -r $recovered || $(<"$recovered") != "$selected" ]] || exit 0
+    gdbus wait --session --timeout 20 org.freedesktop.Notifications || true
+    [[ $(loginctl show-user "$UID" -p Display --value 2>/dev/null) == "$sid" ]] || exit 0
+    [[ $(<"$selection") == "$selected" ]] || exit 0
+    mkdir -p -- "$state"
+    printf '%s\n' "$selected" >"$recovered"
+    if "$0" --check 2>/dev/null; then
+      message="Scottland could not prepare the Omarchy login. Omarchy is running."
+    fi
     notify ;;
   --fallback)
     exec pkexec /usr/lib/scottland/scottland-session-helper fallback "${XDG_SESSION_ID:-}" ;;

@@ -35,7 +35,15 @@ if [[ -z $target ]]; then
 fi
 
 [[ $target == scottland || $target == hyprland ]] || { echo "--to must be scottland or hyprland" >&2; exit 2; }
-[[ $target == "$(current)" ]] && { echo "already in $target" >&2; exit 0; }
+if [[ $target == "$(current)" ]]; then
+  selection=/var/lib/scottland/greetd-selection
+  if [[ $target == hyprland && -r $selection && $(<"$selection") == scottland-* ]] &&
+     systemctl is-active --quiet greetd.service; then
+    exec pkexec "$helper" boot hyprland
+  fi
+  echo "already in $target" >&2
+  exit 0
+fi
 
 if [[ $(current) == hyprland ]]; then
   compat=${SCOTTLAND_HOOKS:-/usr/lib/scottland}/libexec/scottland-omarchy-compat
@@ -45,6 +53,11 @@ if [[ $(current) == hyprland ]]; then
   fi
   # Let apps shut down cleanly (browsers save their tabs) before the session ends.
   command -v omarchy-osd >/dev/null && omarchy-osd -i logout -m "Switching to Scottland" -d 5000 || true
+  if systemctl is-active --quiet greetd.service; then
+    # Closing the terminal that launched this command can kill it before pkexec.
+    # Authorize first and let the existing relogin unit close the windows.
+    exec pkexec "$helper" switch "$target" close "${XDG_SESSION_ID:-}" "${HYPRLAND_INSTANCE_SIGNATURE:-}"
+  fi
   command -v omarchy-hyprland-window-close-all >/dev/null && omarchy-hyprland-window-close-all || true
   sleep 1
 fi
