@@ -58,11 +58,14 @@ fi
             return result, log.read_text().splitlines(), list(root.glob("tmp.*"))
 
     def test_cancel_before_download(self):
-        result, calls, leftovers = self.run_guide("n\n\n")
-        self.assertEqual(result.returncode, 0)
-        self.assertEqual(calls, ["omarchy plugin disable scottland.install", "uname -m",
-                                 "pacman -Q omarchy"])
-        self.assertFalse(leftovers)
+        for package in ("omarchy 4.5.0-2", "omarchy 4.6.1-1"):
+            with self.subTest(package=package):
+                result, calls, leftovers = self.run_guide("n\n\n", omarchy_package=package)
+                self.assertEqual(result.returncode, 0)
+                self.assertEqual(calls, ["omarchy plugin disable scottland.install", "uname -m",
+                                         "pacman -Q omarchy"])
+                self.assertIn("Scottland signed package setup", result.stdout)
+                self.assertFalse(leftovers)
 
     def test_exact_stock_baseline_hands_off_after_consent(self):
         result, calls, leftovers = self.run_guide("y\n\n", omarchy_package="omarchy 4.5.0-3")
@@ -98,13 +101,13 @@ fi
         self.assertFalse(leftovers)
 
     def test_unsupported_omarchy_version_stops_before_trust(self):
-        for package in ("omarchy 4.0.2-2", "omarchy 4.6.0-1", ""):
+        for package in ("omarchy 4.0.2-2", "omarchy 4.7.0-1", ""):
             with self.subTest(package=package):
                 result, calls, leftovers = self.run_guide("\n", omarchy_package=package)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(calls, ["omarchy plugin disable scottland.install",
                                          "uname -m", "pacman -Q omarchy"])
-                self.assertIn("Supported: Omarchy 4.5 on x86_64", result.stdout)
+                self.assertIn("Supported: Omarchy 4.5 and 4.6 on x86_64", result.stdout)
                 self.assertFalse(leftovers)
 
     def test_failed_disable_with_committed_readback_reaches_consent(self):
