@@ -159,6 +159,12 @@ if [[ ${1:-} == relogin || ${1:-} == fallback-relogin ]]; then
   stop_user_session_targets
   systemctl stop "$manager"
   stop_user_session_targets
+  if [[ $manager == greetd ]]; then
+    # greetd runs its autologin entry (initial_session) only once per boot and records that in
+    # its runfile; clear it so the restarted greetd signs the user into the target without a
+    # password, as at boot. With autologin off there is no entry and the login screen shows.
+    rm -f /run/greetd.run
+  fi
   systemctl start "$manager"
   exit 0
 fi
