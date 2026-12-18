@@ -176,7 +176,7 @@ launcher when opened so it does not reappear at login; removing the plugin leave
 desktop packages in place. ARM users receive an architecture notice and guide link before any
 key enrollment or package transaction. On stock x86_64 Omarchy 4.5.0-3, the guide uses the
 compatible signed archive setup described below without a full system update. Other Omarchy
-4.5 x86_64 systems follow the signed repository steps and their update caveat. Neither route
+4.5 and 4.6 x86_64 systems follow the signed repository steps and their update caveat. Neither route
 switches desktops for you. You can also follow the complete signed steps below yourself.
 
 **On Omarchy, Scottland is two packages and you need both:**
