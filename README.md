@@ -9,7 +9,7 @@ when you are ready.
 **[Install Scottland on Omarchy](#install-and-upgrade-on-omarchy)** from Scottland’s signed
 package repository. Current Omarchy support is 4.5 on x86_64. Your Omarchy installation
 stays in place; Scottland is an additional desktop you can choose from Omarchy’s
-**System > Switch Desktop** menu. On Omarchy 4.5 x86_64, **Add Plugin** accepts this
+**System > Switch Desktop** menu. On Omarchy 4.5 and 4.6 x86_64, **Add Plugin** accepts this
 repository’s URL; enable **Scottland Setup** to open the visible guide. Adding the entry alone
 does not install the desktop packages.
 
@@ -149,18 +149,21 @@ it first, scale it second, and resize it only when you ask.
 
 ## Install and upgrade on Omarchy
 
-**Verified public install.** The signed packages are available for x86_64 Omarchy 4.5.
+**Verified public install.** The signed packages are available for x86_64 Omarchy 4.5 and 4.6.
 The no-update archive installer was tested on stock Omarchy 4.5.0-3. A local Scottland
 0.3.0 build runs on Apple Silicon with Omarchy Mac 4.0.2. The public installer and signed
 package repository currently serve x86_64 only; there is no public signed-package install
 route for ARM Omarchy/Asahi, including official Omarchy 4.5 on ARM.
 
-**Omarchy 4.6 is not supported by the current Scottland release yet; support is coming.**
+**Omarchy 4.6:** supported from Scottland 0.4.18, tested on Omarchy 4.6.1-1. On 4.6, Add Plugin and
+the signed repository steps below both install it. Omarchy 4.6 replaces its login screen when you next reboot, and
+Scottland 0.4.16 and earlier cannot start on 4.6. **If Scottland is already installed, upgrade it to
+0.4.18 before you reboot into Omarchy 4.6.**
 
 **Not on the AUR yet.** `yay -S scottland`, `paru -S scottland`, and Omarchy’s AUR menu
 won’t find Scottland. Use one of the install routes below.
 
-On Omarchy 4.5 x86_64, paste `https://github.com/clickety-clacks/scottland` into **Add Plugin**
+On Omarchy 4.5 and 4.6 x86_64, paste `https://github.com/clickety-clacks/scottland` into **Add Plugin**
 and accept the offer to enable **Scottland Setup**, or run:
 
 ```sh
@@ -175,7 +178,7 @@ launcher when opened so it does not reappear at login; removing the plugin leave
 desktop packages in place. ARM users receive an architecture notice and guide link before any
 key enrollment or package transaction. On stock x86_64 Omarchy 4.5.0-3, the guide uses the
 compatible signed archive setup described below without a full system update. Other Omarchy 4.5
-x86_64 systems follow the signed repository steps and their update caveat. Neither route switches
+and 4.6 x86_64 systems follow the signed repository steps and their update caveat. Neither route switches
 desktops for you. You can also follow the complete signed steps below yourself.
 
 **On Omarchy, Scottland is two packages and you need both:**
@@ -203,9 +206,9 @@ yourself unless they ask you to, because it closes everything they have open.
 Scottland’s signed package repository is hosted by Gooarchy. The [latest signed repository
 release](https://github.com/clickety-clacks/gooarchy/releases/latest)
 includes the matched packages
-`scottland` and `scottland-omarchy` (0.4.16-1 as of 2026-12-03). The adapter
+`scottland` and `scottland-omarchy` (0.4.18 as of 2026-12-18). The adapter
 requires the matching core version. The associated `gooarchy-flavorings` package
-is 0.2.2-1. The current Omarchy adapter supports Omarchy 4.5 on x86_64. The repository
+is 0.2.2-1. The current Omarchy adapter supports Omarchy 4.5 and 4.6 on x86_64. The repository
 publishes Scottland core (`scottland`) for x86_64 only. On other Omarchy versions the packages
 may install, but Scottland will not start.
 
@@ -231,7 +234,7 @@ the signing-key fingerprint and asks before enrolling the key. If an installed d
 a different version, it stops before the package transaction. It does not run `omarchy update`
 or switch desktops. Save your work before switching; when setup finishes, continue at step 6.
 
-**Other Omarchy 4.5 x86_64 systems, and later repository upgrades:** use the signed
+**Omarchy 4.6, other Omarchy 4.5 x86_64 systems, and later repository upgrades:** use the signed
 repository steps below. The known update conflict applies to this route; do not continue
 after a failed update. The archive setup above is specific to its stated baseline.
 
@@ -267,10 +270,10 @@ after a failed update. The archive setup above is specific to its stated baselin
    **Known issue for Omarchy 4.5.0-3:** an incompatible titlebars package can make this update
    fail ([upstream issue #17705](https://github.com/omacom/omarchy/issues/17705)); Omarchy marks
    it fixed for 4.6.0. If `omarchy update` fails, stop the signed-repository route. Continue only
-   after it succeeds and `pacman -Q omarchy` still reports Omarchy 4.5; the adapter does not
-   currently support other Omarchy versions. On stock x86_64 Omarchy 4.5.0-3, use the verified
+   after it succeeds and `pacman -Q omarchy` reports Omarchy 4.5 or 4.6; the adapter does not
+   support other Omarchy versions. On stock x86_64 Omarchy 4.5.0-3, use the verified
    script above as the tested alternative.
-4. Once the update succeeds and Omarchy remains on 4.5, install the desktop, adapter and
+4. Once the update succeeds (Omarchy 4.5 or 4.6), and before you reboot, install the desktop, adapter and
    matching themes together. Review the proposed transaction before accepting it.
 
    ```sh
