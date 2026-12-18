@@ -205,8 +205,15 @@ user = 'greeter'
     ''')
     instance = runtime / "hypr/test_instance"
     instance.mkdir(parents=True)
-    with socket.socket(socket.AF_UNIX) as ipc:
+    # The live instance's owner is the sandbox's init (PID 1). An ended Scottland session's
+    # socket stays behind with a dead owner and must not count as a second Hyprland.
+    (instance / "hyprland.lock").write_text("1\nwayland-1\n")
+    stale = runtime / "hypr/scottland_1_999999"
+    stale.mkdir()
+    (stale / "hyprland.lock").write_text("999999\nwayland-1\n")
+    with socket.socket(socket.AF_UNIX) as ipc, socket.socket(socket.AF_UNIX) as stale_ipc:
         ipc.bind(str(instance / ".socket.sock"))
+        stale_ipc.bind(str(stale / ".socket.sock"))
         subprocess.run([
             "bwrap", "--unshare-all", "--uid", "0", "--die-with-parent", "--clearenv",
             "--ro-bind", "/usr", "/usr", "--symlink", "usr/lib", "/lib",
