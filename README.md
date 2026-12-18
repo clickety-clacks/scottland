@@ -8,7 +8,7 @@ when you are ready.
 
 **[Install Scottland on Omarchy](#install-and-upgrade-on-omarchy)** from Scottland’s signed
 package repository. You remain on Omarchy, with Scottland added as an additional desktop you
-can select from Omarchy’s **System > Switch Desktop** menu. On Omarchy 4.5 x86_64, **Add Plugin**
+can select from Omarchy’s **System > Switch Desktop** menu. On Omarchy 4.5 and 4.6 x86_64, **Add Plugin**
 also accepts this repository’s URL: enable **Scottland Setup** to open a visible guide for the
 signed package steps below.
 
@@ -156,17 +156,17 @@ repository currently serve x86_64 only.
 **Not on the AUR yet.** `yay -S scottland`, `paru -S scottland`, and Omarchy’s AUR menu
 won’t find Scottland. Use one of the install routes below.
 
-On Omarchy 4.5 x86_64, paste `https://github.com/clickety-clacks/scottland` into **Add Plugin**
+On Omarchy 4.5 and 4.6 x86_64, paste `https://github.com/clickety-clacks/scottland` into **Add Plugin**
 and accept the offer to enable **Scottland Setup**, or run:
 
 ```sh
 omarchy plugin install https://github.com/clickety-clacks/scottland --enable
 ```
 
-**Omarchy 4.6:** supported from Scottland 0.4.18, tested on Omarchy 4.6.1-1. On 4.6, install with
-the signed repository steps below. Omarchy 4.6 replaces its login screen when you next reboot, and
+**Omarchy 4.6:** supported from Scottland 0.4.18, tested on Omarchy 4.6.1-1. On 4.6, Add Plugin and
+the signed repository steps below both install it. Omarchy 4.6 replaces its login screen when you next reboot, and
 Scottland 0.4.16 and earlier cannot start on 4.6. **If Scottland is already installed, upgrade it to
-0.4.18 before you reboot into Omarchy 4.6.** The Add Plugin route below is for x86_64 Omarchy 4.5.
+0.4.18 before you reboot into Omarchy 4.6.**
 
 Enabling opens a visible terminal guide for the signed package steps below, including
 fingerprint confirmation, sudo prompts and package transaction review. Adding alone does not
