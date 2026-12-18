@@ -32,7 +32,7 @@ set_greetd_boot() {
 # A terminal or UWSM app may omit XDG_SESSION_ID. The active local seat
 # and the user's sole Hyprland socket must identify the outgoing desktop.
 outgoing_hyprland_session() {
-  local requested=$1 signature=$2 active socket
+  local requested=$1 signature=$2 active socket pid
   local -a sockets=()
   [[ $signature =~ ^[a-zA-Z0-9_-]+$ ]] || return 1
   active=$(loginctl show-seat seat0 -p ActiveSession --value) || return 1
@@ -41,7 +41,12 @@ outgoing_hyprland_session() {
      $(loginctl show-session "$active" -p Type --value) == wayland &&
      $(loginctl show-session "$active" -p Desktop --value) == Hyprland ]] || return 1
   for socket in "/run/user/$uid"/hypr/*/.socket.sock; do
-    [[ -S $socket ]] && sockets+=("$socket")
+    [[ -S $socket ]] || continue
+    # An ended session can leave its socket behind (Scottland's own does); count only sockets
+    # whose owner, recorded in the lock file beside it, is still running.
+    pid=$(head -n1 -- "${socket%/*}/hyprland.lock" 2>/dev/null) || continue
+    [[ $pid =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null || continue
+    sockets+=("$socket")
   done
   [[ ${#sockets[@]} -eq 1 &&
      ${sockets[0]} == "/run/user/$uid/hypr/$signature/.socket.sock" &&
@@ -82,7 +87,10 @@ CLOSE_WINDOWS
 # session manager (uwsm refuses to start while one is active) finds a clean slate.
 stop_user_session_targets() {
   local targets=(scottland-session.target graphical-session.target graphical-session-pre.target)
-  systemctl --user --machine="$user_name@.host" stop "${targets[@]}" 2>/dev/null || true
+  # Stop the session watchers too. A watcher notices its launcher has exited up to a second
+  # late and then stops graphical-session.target, which would end the session that the
+  # restarted display manager has just signed in.
+  systemctl --user --machine="$user_name@.host" stop 'scottland-session-watch@*.service' "${targets[@]}" 2>/dev/null || true
   for _ in $(seq 50); do
     systemctl --user --machine="$user_name@.host" is-active --quiet "${targets[@]}" || return 0
     sleep 0.1
