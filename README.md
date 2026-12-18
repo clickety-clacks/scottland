@@ -215,12 +215,13 @@ include the tested direct-download route with signature and hash checks, `pacman
 setup and switch instructions.
 
 **Stock x86_64 Omarchy 4.5.0-3:** Scottland Setup uses the [tested signed-archive script](omarchy/install/stock-4.5.sh)
-to install without a full system update or adding a repository to `pacman.conf`. For manual setup,
-download and inspect that script from the current main commit, then run it:
+to install without a full system update or adding a repository to `pacman.conf`. It installs the signed
+0.4.18 archives attached to the [v0.4.18-rc2 pre-release](https://github.com/clickety-clacks/scottland/releases/tag/v0.4.18-rc2). For manual setup,
+download and inspect that script at the pinned commit, then run it:
 
 ```sh
 curl --fail --location --output stock-4.5.sh \
-  https://raw.githubusercontent.com/clickety-clacks/scottland/950e5defcc889cac733f9c9e7b6a9cf335117894/omarchy/install/stock-4.5.sh
+  https://raw.githubusercontent.com/clickety-clacks/scottland/76b9cf04f54c6304dd06f8151494ff22ab72eea3/omarchy/install/stock-4.5.sh
 less stock-4.5.sh
 bash stock-4.5.sh
 ```
