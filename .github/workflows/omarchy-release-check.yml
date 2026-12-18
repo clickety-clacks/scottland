@@ -2,7 +2,7 @@ name: Omarchy release adapter audit
 
 on:
   schedule:
-    - cron: '17 */6 * * *'
+    - cron: '17 6 * * *'
   workflow_dispatch:
 
 permissions:
@@ -27,7 +27,7 @@ jobs:
           FROM archlinux:base-devel
           RUN pacman -Syu --noconfirm --needed git lua python
           DOCKERFILE
-      - name: Audit each new release
+      - name: Audit each new release and propose tested series
         env:
           GH_TOKEN: ${{ github.token }}
         run: bash tests/omarchy-release-check.sh

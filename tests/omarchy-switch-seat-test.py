@@ -263,7 +263,7 @@ def leg(source, target, launch, runner, mapped=lambda: True):
     launch()
     ok, count = wait(lambda: mapped() and urgent_pixels(grab(f"{source}-dialog", runner)[0]) >= baseline + 150,
                      timeout=30)
-    pids = [int(p) for p in sh("pgrep", "-u", USER, "-f", f"qs -p {REPO}/omarchy/switch-dialog").stdout.split()]
+    pids = [int(p) for p in sh("pgrep", "-u", USER, "-f", f"qs -p {dialog}").stdout.split()]
     check(f"{source}: the real dialog shows the 'will close all windows' warning", ok,
           f"urgent pixels: {count}, before the dialog: {baseline}")
     camera(f"{source}-dialog")
@@ -273,7 +273,6 @@ def leg(source, target, launch, runner, mapped=lambda: True):
     return pids, True
 
 
-dialog = REPO / "omarchy/switch-dialog"
 path = f"{REPO}/omarchy/bin:/usr/local/bin:/usr/bin:/bin"
 qs_pids = []
 
@@ -285,6 +284,10 @@ SCRATCH = create_after_preflight(REPO / "build", before, sessions, start)
 if SCRATCH is None:
     log("preflight refused: expected one active Hyprland graphical session; no evidence directory created")
     sys.exit(2)
+dialog = SCRATCH.output("switch-dialog")
+dialog.mkdir()
+(dialog / "shell.qml").write_bytes((REPO / "omarchy/switch-dialog/shell.qml").read_bytes())
+(dialog / "Commons").symlink_to("/usr/share/omarchy/shell/Commons")
 had_remembered = REMEMBERED.exists()
 sig, hdisplay, hpid = before
 camera("hyprland-before")

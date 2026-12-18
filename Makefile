@@ -112,7 +112,10 @@ link-dev:
 	ln -sf $(CURDIR)/core/libexec/scottland-clipboard $(HOME)/.local/bin/scottland-clipboard
 	ln -sf $(CURDIR)/core/libexec/scottland-emoji $(HOME)/.local/bin/scottland-emoji
 	ln -sf $(CURDIR)/core/libexec/scottland-keybindings $(HOME)/.local/bin/scottland-keybindings
-	ln -sfn $(CURDIR)/core/agents $(DEV)/agents
+	# Link each available installed skill without hiding Omarchy's companion skill.
+	if [ -L $(DEV)/agents ]; then rm $(DEV)/agents; fi
+	mkdir -p $(DEV)/agents/skills && find $(DEV)/agents/skills -mindepth 1 -maxdepth 1 -type l -delete
+	for s in */agents/skills/*; do if [ -f "$$s/SKILL.md" ]; then ln -sfn $(CURDIR)/$$s $(DEV)/agents/skills/$$(basename $$s); fi; done
 	ln -sfn $(CURDIR)/core/widgets $(DEV)/widgets
 	ln -sfn $(CURDIR)/core/window-names.d $(DEV)/window-names.d
 	ln -sfn $(CURDIR)/core/emoji $(DEV)/emoji
@@ -155,7 +158,10 @@ hooks:
 	ln -sf $(CURDIR)/core/session/start-scottland $(HOOKS_DIR)/libexec/start-scottland
 	ln -sf $(CURDIR)/core/session/scottland-reload $(HOOKS_DIR)/libexec/scottland-reload
 	ln -sf $(CURDIR)/core/session/scottland-settings $(HOOKS_DIR)/libexec/scottland-settings
-	ln -sfn $(CURDIR)/core/agents $(HOOKS_DIR)/agents
+	# Link each available installed skill without hiding Omarchy's companion skill.
+	if [ -L $(HOOKS_DIR)/agents ]; then rm $(HOOKS_DIR)/agents; fi
+	mkdir -p $(HOOKS_DIR)/agents/skills && find $(HOOKS_DIR)/agents/skills -mindepth 1 -maxdepth 1 -type l -delete
+	for s in */agents/skills/*; do if [ -f "$$s/SKILL.md" ]; then ln -sfn $(CURDIR)/$$s $(HOOKS_DIR)/agents/skills/$$(basename $$s); fi; done
 	ln -sfn $(CURDIR)/core/widgets $(HOOKS_DIR)/widgets
 	ln -sfn $(CURDIR)/core/window-names.d $(HOOKS_DIR)/window-names.d
 	ln -sfn $(CURDIR)/core/emoji $(HOOKS_DIR)/emoji

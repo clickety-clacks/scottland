@@ -207,7 +207,10 @@ with Session(fixture, "hl-switch-dialog", omarchy=False) as session:
           {"wallpaper log": (session.dir / "wallpaper.log").read_text(errors="replace")
                              if (session.dir / "wallpaper.log").exists() else "missing"})
     before = urgent_pixels(before_image)
-    dialog = REPO / "omarchy/switch-dialog"
+    dialog = session.dir / "switch-dialog"
+    dialog.mkdir()
+    (dialog / "shell.qml").write_bytes((REPO / "omarchy/switch-dialog/shell.qml").read_bytes())
+    (dialog / "Commons").symlink_to("/usr/share/omarchy/shell/Commons")
     launch = f"OTHER=hyprland CURRENT=scottland exec qs -p {dialog}"
     fixture.log.write_text("")
     pid = session.spawn(launch, log=session.dir / "dialog.log")
