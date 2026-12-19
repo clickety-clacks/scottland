@@ -1,7 +1,8 @@
 # Notes for a Scottland distro
 
 Scottland is a desktop (a window manager on Wayfire) that installs on top of a distro, such as
-Omarchy. See the [Omarchy install guide](../README.md#install-and-upgrade-on-omarchy).
+Omarchy.
+See the [Omarchy install guide](../README.md#install-and-upgrade-on-omarchy).
 A Scottland distro is a separate project: installer, package choices, default
 configuration, update channel. It would depend on Scottland the way Omarchy depends on Hyprland.
 
@@ -50,7 +51,7 @@ Gooarchy will have its own bar and its own notification system (see docs/knocks.
 - **Coding agents ring the terminal's bell when they need the user**, so Scottland's attention
   (WG15, docs/attention.md) sees them, including over mosh where desktop notifications from the
   remote host can't arrive (Claude Code: `preferredNotifChannel: terminal_bell`).
-- **Touchpad tapping and tap-and-drag on**: double-tap-and-drag with drag lock (L22) and the three-finger tap-and-drag resize (L24) ride on
+- **Touchpad tapping and tap-and-drag on**: double-tap-and-drag with drag lock (L22) and the three-finger click-drag window resize (L24) ride on
   libinput's tap-and-drag.
 - **A notification daemon with a do-not-disturb control, and a `focus.d` hook for it**, so full screen
   holds notifications (FS1, tenet 6). On Omarchy the adapter provides this.
@@ -66,8 +67,10 @@ Gooarchy will have its own bar and its own notification system (see docs/knocks.
   generically for users who change it.
 - **Cross-app theming engine and day/night themes**: a Scottland distro chooses and runs a
   cross-app theme engine (Omarchy’s, an equivalent, or Aether) and its default named day/night
-  themes. Scottland core follows the active light/dark preference and palette; its optional solar
-  schedule requests only a mode. The Omarchy adapter applies Omarchy themes when their mode is wrong.
+  themes. Scottland core follows the active light/dark preference and palette; its optional
+  `scottland-sunlight` package schedules actual sunrise/sunset transitions and requests only a mode.
+  The Omarchy adapter consumes each transition once and applies its selected day/night theme only
+  at that boundary.
   Intended direction: a desktop-agnostic palette engine, its own repository that the distro installs,
   driven by per-desktop schemas of semantic colors (attention first); the distro ships the default
   themes and Scottland reads configs made with the Scottland schema. See

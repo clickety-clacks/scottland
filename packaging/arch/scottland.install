@@ -3,6 +3,11 @@ post_install() {
 }
 
 post_upgrade() {
+  # Pacman retains existing directory modes when it upgrades a package.
+  local resolver=/usr/lib/scottland/tools/lib/agent_window_resolver
+  if [ -d "$resolver" ] && [ ! -L "$resolver" ] && [ "$(stat -c '%a' "$resolver")" = 700 ]; then
+    chmod 0755 "$resolver" || return
+  fi
   /usr/lib/scottland/tools/base/scottland-source adopt
 }
 

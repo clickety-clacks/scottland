@@ -17,22 +17,40 @@ the solver chooses a new candidate by travel from the displayed position. The wh
 search does not choose window-avoidance moves. Far-apart-first sampling is limited to placing a
 hint inside its window.
 
-## Spread and solo
+## Spread, solo and gather
 
-**Triggers (P4).** Only explicit requests arrange other windows. Holding the focused window's hint
-in Window mode or a three-finger hold on the focused window solos it (WK35, committed outright, no
-undo, P5). Pressing Space in Window mode gathers every screen. Present, card clicks, zone cycling
-and ordinary drops never spread, and neither does pausing during a drag: the
+**Triggers (P4).** Only explicit requests spread a layout: the focused window's hint hold (WK35), a taken offer from a pointer or touchpad hold form on the focused window (Super + press, the halo, three fingers; WK39), and plain Backslash in Window mode gathers the periphery (WK43). These are explicit requests and commit without undo (P5); pointer and touchpad hold forms first preview the solo and commit when released (ruling 10-05). Present, card
+clicks, zone cycling and ordinary drops never spread, and neither does pausing during a drag: the
 drag audition that offered a solo there is removed, with its pause setting (ruling 10-05: the
 three-finger hold does the job). Its hotspot setting, `solo_audition_hotspot` (28 pt), stays: moving
-the pointer beyond it is what counts as starting to drag, which cancels a pointer hold's audition
-(ruling 10-05; WK39). Pointer-hold auditions are not built on this branch, so nothing reads the
-setting yet; its metadata and Settings help say so until they land.
+the pointer beyond it from where a hold fired is what counts as starting to drag, which cancels the
+hold's audition (ruling 10-05; WK39). A hold's audition is shown as a presentation layer only (a
+translation and scale per window on the shared drag layer); no true geometry, zone, memory, pin or
+widget state changes until it is taken.
 
 **The solo window.** Already in the center zone: it stays where it is (P2, P14). Otherwise it goes
 to its remembered center spot (WP2), else the middle of the screen, padded on screen (WP7), at full
 scale, in front. It gets no special status in window avoidance: like any window, if something
 later covers it, it peeks (WK13; product owner decision (2026-10-05): peeking never moves its true location).
+
+**Gather (GA1–GA19).** Backslash in Window mode, without Ctrl, Shift or Super, gathers each output in
+turn. A quick Alt+Space remains the application's chord, focused-surface claims win, and the press
+ends a pending hint hold before gathering. Gather reads a fresh snapshot after each earlier solo or
+gather commits. On each side it orders periphery residents by their original inner distance, then
+nearness to the horizontal midline, then window id. Each takes the innermost legal spot at or inside
+its former inner distance that keeps normalized overlap with fixed obstacles and already placed
+windows at or below 10%; the shared bounded distance candidates include the center-zone border and
+obstacle edges. At that x it chooses the legal vertical spot nearest the midline, preferring its old
+vertical position and then the upper spot for close ties. If no such position exists, it minimizes
+total normalized overlap, then prefers the inner and midline positions. A window too wide for its
+periphery remains unchanged and blocks later placements. Center, rail, fullscreen, dragged and
+widget views are obstacles. Gather never changes focus, order, zone or window size, and no window
+crosses sides or the center border; a border overhang may move outward to the border. It uses the
+existing spread solver, work counter and 1,000,000-unit cap, sliced without a wall-clock cut. A
+screen result commits only when its full pass completes; a cap stop leaves that screen unchanged.
+Each screen is solved independently through the usual spread commit, so moved windows glide and
+update WP1 memory. Gather has no lasting state and a second press on an already tidy equal-height
+column moves nothing.
 
 **The solve** (`core/plugin/src/spread.{hpp,cpp}`, pure, no Wayfire). Windows whose center is in the
 center zone are *arrivals*; periphery windows are *residents*; widgets and rail windows are fixed.
@@ -56,7 +74,10 @@ goes to a rail or becomes a widget.
 the solve runs on the event loop in 2 ms slices with the loop free for at least 1 ms between them
 (`spread-job.hpp`: the solve is suspended inside its unit operations on its own small stack, so the
 worker can call the same `step()` later). A keyboard solo commits the best validated checkpoint after
-12 ms of solving or 30 ms of waiting, at the first event-loop turn after that limit. The first
+12 ms of solving or 30 ms of waiting, at the first event-loop turn after that limit. If there is
+one movable peer and no other obstacle besides the solo target, a keyboard hold can continue in
+slices after that limit until it has a validated move, finishes, or reaches 4,096 work units.
+This lets a simple placement survive a delayed compositor turn. The first
 arrangement offers a checkpoint after each arrival it places (the rest at their seed spots), so a
 cut delivers the progress made. Measured in the real build (the ARM test machine, headless,
 `tests/spread-load-test.py`, 2026-10-04): 12, 24 and 40 windows took 1, 5 and 5 slices, longest
@@ -88,10 +109,10 @@ measure under 40 µs of CPU; longer wall-clock slices seen on the x86 test machi
 
 ## Gather
 
-Pressing plain Space in Window mode gathers the periphery on every output and leaves Window mode
-active. It consumes the press once, including key repeat; Ctrl, Shift or Super with Space does
-nothing. Outside Window mode, Space keeps its ordinary route, so quick Alt+Space remains the
-application chord. A focused-surface key-layer claim still wins, and Space ends a hint hold first:
+Pressing plain Backslash in Window mode gathers the periphery on every output and leaves Window mode
+active. It consumes the press once, including key repeat; Ctrl, Shift or Super with Backslash does
+nothing. Outside Window mode, Backslash and Space keep their ordinary routes, so quick Alt+Space remains the
+application chord. A focused-surface key-layer claim still wins, and Backslash ends a hint hold first:
 a focused window's pending press acts as a tap before the gather starts.
 
 Gather uses the existing `spread::solve` entry point, snapshot builder, scale and legality rules,
@@ -124,15 +145,15 @@ result is always a whole arrangement or no change.
 
 | ID | Invariant | Status |
 |---|---|---|
-| SP1 | Only explicit requests arrange other windows: a focused hint hold or three-finger hold solos; plain Space in Window mode gathers every output (P4). Quick Alt+Space keeps application routing; modifiers, repeats and focused-surface claims do not gather. | Solo: verified (headless, real input); Gather: source candidate, tests not run |
+| SP1 | The focused window's hint hold solos it; taking an offer from a pointer or touchpad hold form on it (Super + press, the halo, three fingers; WK39) also solos it; plain Backslash in Window mode gathers every screen. These are the explicit spread requests (P4); nothing else spreads. | current exact-head checks pending; earlier solo/gather receipts do not cover this merged candidate |
 | SP2 | Arrivals land in the periphery (center outside the center zone and the rails, footprint inside the padded workarea), preferring the nearer side, hanging at most 16 pt into the center zone when they fit (ruling 10-04). | verified (unit fuzz, 600 scenes; headless) |
-| SP3 | In solo, a resident moves only if the solo target covers it or an arrival would otherwise land below its band (P6); it stays on its side (P1), never grows or moves inward, ends clear when pushed, and returns when its spot is free again (P2). Gather is the explicit exception: it moves residents inward toward their own border, never across it. | Solo: verified (unit fuzz and fixtures); Gather: source candidate, tests not run |
+| SP3 | In solo, a resident moves only when required by P6 and never moves inward or grows; it stays on its side, ends clear when pushed, and returns when its spot is free again. Gather is the explicit exception: it moves residents inward toward their own center-zone border, never across it, and may grow with the zone scale. | Solo: verified (unit fuzz and fixtures, headless); Gather: acceptance pending |
 | SP4 | The spacing pass moves only windows spread moved, each at most one halo, residents vertically only, arrivals within band, and never adds overlap (P7). | verified (unit fuzz) |
 | SP5 | The solve's work is charged (item by item, except the cap-bounded batches listed under "Bounded") and runs in 2 ms slices. Solo may deliver a complete checkpoint at its existing time limit; Gather runs to completion or the work cap and delivers a whole arrangement or no change. Fixed-work results are deterministic, and sliced equals synchronous. Each commit is one block outside the slice bound. | Solo: verified (unit suite and sliced runs); Gather: source candidate, tests not run |
 | SP6 | A keyboard or three-finger solo commits outright, no undo (P5); the solo window ends in the center at full scale, in front. | verified (headless on both test machines) |
 | SP7 | Pausing during a drag does nothing: held still in the center zone for any time, no other window is drawn anywhere but where it is, and dropping there moves no other window. A `solo_audition_delay` left in an older config is ignored (ruling 10-05: the drag audition is removed). | verified (the ARM test machine, headless, real stipc drags judged from pixels: 9 checks in 2 scenarios, shipped config and a stale 300 ms `solo_audition_delay`; the build before the removal fails 7 of them, 2026-10-05) |
-| SP8 | A reload with a solve in flight survives, applies nothing half-done and leaves no window displaced; stale snapshots are not committed after their screen changes. | Solo: verified (headless reload rehearsals); Gather: source candidate, tests not run |
-| SP9 | Gather moves only periphery residents on their own screen and side; takes the innermost legal distance within the 10% normalized-overlap limit; falls back to the least-overlap legal spot when space runs out; commits per screen, updates moved-window memories and queues with solo in press order. | source candidate, tests not run |
+| SP8 | A reload with a solve in flight survives, applies nothing half-done and leaves no window displaced; stale snapshots are not committed after their screen changes, and a reload from the previous main build keeps every window, widget and peek. | Verified for solo by headless reload rehearsals; Gather acceptance pending |
+| SP9 | Gather runs one deterministic, no-wall-cut pass per screen through the existing solver. It moves only periphery residents on their own screen and side, taking the innermost legal distance within the 10% normalized-overlap limit and falling back to the least-overlap legal spot when space runs out. It commits a complete screen layout, observes the work cap, updates moved-window memories, and serializes with solo and other screens in press order. | Source implemented; acceptance pending |
 
 Not yet seen on a physical screen or with a physical touchpad (the shared test session was not
 reloaded).
@@ -147,8 +168,8 @@ reloaded).
   not (Fable's W2).
 - The spacing pass also rejects a trial that brings any pair closer than it was or than the
   clearance sought (Astra's review: two nudged windows narrowed a non-close pair from 11.7 to 3.8 pt).
-- Keyboard delivery waits up to 30 ms (final.md targets 16 ms): on the event loop, 12 ms of solving
-  spread over 2 ms slices cannot be delivered sooner.
+- The ordinary keyboard delivery limit is 30 ms (final.md targets 16 ms). The single-peer
+  allowance above only applies when the ordinary deadline finds no validated move.
 - A pinned resident that moves vertically at its own x keeps its pin ("same scale", decision 4);
   anywhere else it takes the natural scale there and loses the pin.
 - The work cap is 1,000,000 of this kernel's units (about 12 ms on the x86 test machine); final.md's 150,000 was a
@@ -175,7 +196,7 @@ left without Scottland), all headless on either test machine.
 
 While a window is shown as a widget during a drag, or a widget is dragged along a rail, only
 widgets on that output and rail take part. The dragged item stays under the pointer and keeps its
-existing WG1/WG13 morph. The rail spreads to make room for the item's landing interval (product owner,
+existing WG1/WG13 morph. The rail spreads to make room for the item's landing interval (the user,
 2026-10-04): any widget may move when that's what it takes, widgets keep their order, total
 movement is the least it can be, and widgets overlap the item only when the rail is truly full.
 Touching as little as possible is the preference that falls out of least movement, not a rule.

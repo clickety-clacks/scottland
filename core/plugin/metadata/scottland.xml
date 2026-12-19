@@ -162,6 +162,11 @@
             <_long>Compatibility alias for window_avoidance_always. New configuration should use that key.</_long>
             <default>false</default>
         </option>
+        <option name="agentd_hub_url" type="string">
+            <_short>Agentd Hub URL</_short>
+            <_long>Optional HTTPS base URL for Agentd lookup.</_long>
+            <default></default>
+        </option>
 
         <option name="alt_hold_delay" type="int">
             <_short>Window mode Alt-alone hold (ms)</_short>
@@ -202,7 +207,7 @@
         </option>
         <option name="window_double_tap_delay" type="int">
             <_short>Window mode hint double-tap interval (ms)</_short>
-            <_long>After releasing a complete hint, begin typing it again within this interval to send the window to its rail widget. The repeat must be completed; key hold time and typing the remaining letters do not spend the interval. A window already on the rail stays put unless its collapsed-widget hint peek is active. Slower presses follow the starting-zone cycle.</_long>
+            <_long>Release the same complete hint twice within this interval, measured from release to release, to send the window to its rail widget. Holding the second press instead makes it a hint hold, which solos or pairs. A window already on the rail stays put unless its collapsed-widget hint peek is active. Slower presses follow the starting-zone cycle.</_long>
             <default>300</default>
             <min>1</min>
             <max>3000</max>
@@ -216,7 +221,7 @@
         </option>
         <option name="solo_audition_hotspot" type="double">
             <_short>Hold hotspot (pt)</_short>
-            <_long>For pointer-hold auditions, which are not built yet: while a pointer hold shows its solo or pair, moving the pointer farther than this from where the hold fired will count as starting to drag, cancelling the audition. Until then this setting has no effect.</_long>
+            <_long>While a pointer or touchpad hold shows its solo or pair, moving the pointer farther than this from where the hold fired counts as starting to drag: the audition is cancelled, everything returns, and the window drags as normal. Smaller movements keep it; letting go takes it.</_long>
             <default>28</default>
             <min>8</min>
             <max>400</max>
@@ -289,12 +294,12 @@
 		</option>
 		<option name="color_scheme" type="string">
 			<_short>Light or dark style</_short>
-			<_long>"dark" or "light": draws halos and the close dot to suit a dark or light desktop. Set by scottland-color-scheme from the desktop's color scheme.</_long>
+			<_long>"dark" or "light": draws halos and the close dot to suit a dark or light desktop. Set by scottland-display color-scheme from the desktop's color scheme.</_long>
 			<default>dark</default>
 		</option>
 		<option name="accent_color" type="color">
 			<_short>Highlight color</_short>
-			<_long>The focused window's halo color. Set by scottland-color-scheme from the desktop's accent color, or by an integration.</_long>
+			<_long>The focused window's halo color. Set by scottland-display color-scheme from the desktop's accent color, or by an integration.</_long>
 			<default>#81A1C1FF</default>
 		</option>
 		<option name="touch_scroll_wheel" type="string">
@@ -316,7 +321,7 @@
 		</option>
 		<option name="attention_color" type="color">
 			<_short>Attention color</_short>
-			<_long>The secondary highlight a widget's halo takes while its app needs attention (it also breathes). Set by scottland-color-scheme from the desktop's palette, or by an integration.</_long>
+			<_long>The secondary highlight a widget's halo takes while its app needs attention (it also breathes). Set by scottland-display color-scheme from the desktop's palette, or by an integration.</_long>
 			<default>#EBCB8BFF</default>
 		</option>
 		<option name="attention_color_family" type="string">
@@ -331,7 +336,7 @@
 		</option>
 		<option name="touchpad_gestures" type="bool">
 			<_short>Touchpad window gestures</_short>
-			<_long>Three-finger drag on a touchpad moves the window under the pointer; a three-finger click-drag resizes it around its center. A three-finger click without moving is still a middle click. Mouse middle-button drag independently moves a window; a quick middle click reaches the app.</_long>
+			<_long>A three-finger drag without a click moves the window under the pointer. A clickfinger middle-button click is replayed to its original recipient if it remains mapped and under the press point when released; dragging it resizes the window around its center, and holding it still offers the same solo or pair as other middle-button holds. Turning this setting off disables three-finger swipe and hold gestures only; clickfinger middle-button behavior remains enabled. Ordinary mouse middle-button drag moves a window, and a quick middle click reaches the app.</_long>
 			<default>true</default>
 		</option>
 		<option name="lift_delay" type="int">
@@ -395,7 +400,7 @@
 		</option>
 		<option name="shortcuts" type="dynamic-list" type-hint="dict">
 			<_short>Shortcuts with flags</_short>
-			<_long>Run a command from a key combination, with flags that keep their meaning together: repeat while held, also run on the lock screen, run when the key is let go. A shortcut without the lock-screen flag runs only while the session is unlocked. A release shortcut runs only for a press it matched itself, while the same modifiers are still held.</_long>
+			<_long>Run a command from a key combination, with flags that keep their meaning together: repeat while held, also run on the lock screen, run when the key is let go, or pass the key to the focused client after running the action. A shortcut without the lock-screen flag runs only while the session is unlocked. A release shortcut runs only for a press it matched itself, while the same modifiers are still held. Keys are consumed by default.</_long>
 			<entry prefix="shortcut_keys_" type="activator" name="keys">
 				<_short>Keys</_short>
 				<_long>Key combination, e.g. KEY_F9 or &lt;super&gt; KEY_P.</_long>
@@ -422,6 +427,11 @@
 			<entry prefix="shortcut_any_mods_" type="bool" name="any_mods">
 				<_short>Whatever modifiers are held</_short>
 				<_long>Match the key (named without modifiers, e.g. KEY_LEFTMETA) whatever modifiers are held. The key also reaches the focused app.</_long>
+				<default>false</default>
+			</entry>
+			<entry prefix="shortcut_non_consuming_" type="bool" name="non_consuming">
+				<_short>Pass key to focused client</_short>
+				<_long>Run the action and let the key continue to the focused client instead of consuming it.</_long>
 				<default>false</default>
 			</entry>
 		</option>

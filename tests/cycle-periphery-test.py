@@ -18,6 +18,7 @@ width there: with empty space at the center edge it hangs about that far (and la
 a spot clear of the zone would); with a center window at the edge it stays clear of that window."""
 import json
 import math
+import os
 import socket
 import struct
 import subprocess
@@ -28,7 +29,7 @@ from pathlib import Path
 artifacts = Path(sys.argv[1])
 passed = failed = 0
 clients = []
-request_path = None
+request_path = os.environ['WAYFIRE_SOCKET']
 # Reference layout settings on the daily desktop (2026-10-04).
 REFERENCE = {'scottland/center_width': 30.0, 'scottland/rail_width': 1.9, 'scottland/blend_width': 40.0,
         'scottland/scale_curve': '0.000:0.997 0.041:0.779 1.000:0.255',
@@ -37,11 +38,6 @@ PAD = 32 / 3 + 5   # WP7: halo plus 5 pt
 
 
 def ipc(method, data=None):
-    global request_path
-    if request_path is None:
-        # The headless session's own recorded socket, never the caller's desktop.
-        request_path = subprocess.check_output(['tests/headless.sh', 'run', 'python3', '-c',
-            "import os; print(os.environ['WAYFIRE_SOCKET'])"], text=True).strip()
     with socket.socket(socket.AF_UNIX) as request:
         request.settimeout(10)
         request.connect(request_path)
@@ -129,7 +125,7 @@ def press_hint(identifier):
 def launch(name, x, y, w, h):
     ipc('wayfire/set-config-options', {'place/mode': 'pointer'})
     ipc('stipc/move_cursor', {'x': round(x), 'y': round(y)})
-    clients.append(subprocess.Popen(['tests/headless.sh', 'run', 'python3',
+    clients.append(subprocess.Popen(['python3',
         str(Path('tests/sized-window-app.py').resolve()), name, str(w), str(h)],
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
     v = wait_for(lambda: view(name))
@@ -164,7 +160,9 @@ def stops(identifier, name, count):
     for _ in range(count):
         press_hint(identifier)
         time.sleep(1.0)
-        result.append(view(name))
+        current = wait_for(lambda: view(name))
+        current['widget_rail'] = wait_for(lambda: widget_rail(identifier)) if current['widgetized'] else None
+        result.append(current)
     release()
     return result
 
@@ -179,8 +177,11 @@ def settled(name, duration=.6):
 
 
 def summary(v):
-    return {'x': round(center(v)[0], 1), 'zone': v['zone'], 'scale': round(v['scale'], 3),
-            'applied': round(v['applied_scale'], 3), 'widget': v['widgetized']}
+    result = {'x': round(center(v)[0], 1), 'zone': v['zone'], 'scale': round(v['scale'], 3),
+              'applied': round(v['applied_scale'], 3), 'widget': v['widgetized']}
+    if 'widget_rail' in v:
+        result['widget_rail'] = v['widget_rail']
+    return result
 
 
 def on_screen(v):
@@ -231,10 +232,14 @@ def widget_rail(identifier):
 def launch_dialog(name, x, y):
     ipc('wayfire/set-config-options', {'place/mode': 'pointer'})
     ipc('stipc/move_cursor', {'x': round(x), 'y': round(y)})
-    clients.append(subprocess.Popen(['tests/headless.sh', 'run', 'python3',
-        str(Path('tests/dialog-window-app.py').resolve()), name],
+    clients.append(subprocess.Popen(['python3', str(Path('tests/dialog-window-app.py').resolve()), name],
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
-    return wait_for(lambda: view(name))['id']
+    def parented_dialog():
+        current = next((v for v in ipc('scottland/layout-state')['views']
+            if v['title'] == name and not v['widget']), None)
+        owner = view(name + 'Owner')
+        return current if current and current.get('parented') and owner else None
+    return wait_for(parented_dialog)['id']
 
 
 try:
@@ -264,16 +269,16 @@ try:
           {'right periphery memory': memory(a, 2), 'deep': deep_x})
     check(memory(a, 0) is not None and abs(memory(a, 0) - edge_x) < 2,
           'it is remembered as the center instead (WP8)', {'center memory': memory(a, 0), 'edge': edge_x})
-    subprocess.run(['tests/headless.sh', 'run', 'grim', str(artifacts / 'edge-drop.png')], check=True)
+    subprocess.run(['grim', str(artifacts / 'edge-drop.png')], check=True)
     loop = stops(a, 'Edge', 6)
     check(abs(center(loop[0])[0] - deep_x) < 2 and lands_in_periphery(loop[0]),
           'cycling from there goes to the remembered periphery spot, scaled', summary(loop[0]))
-    check(loop[1]['widgetized'] and widget_rail(a) == 'right', 'then to the start-side widget rail', summary(loop[1]))
+    check(loop[1]['widgetized'] and loop[1]['widget_rail'] == 'right', 'then to the start-side widget rail', summary(loop[1]))
     check(abs(center(loop[2])[0] - edge_x) < 2 and loop[2]['applied_scale'] > .99,
           'then back to the spot it was dropped at, full scale', summary(loop[2]))
     check(lands_in_periphery(loop[3]) and abs(memory(a, 1) - center(loop[3])[0]) < 2,
           'the next step reaches and remembers the other-side periphery', summary(loop[3]))
-    check(loop[4]['widgetized'] and widget_rail(a) == 'left', 'the other-side widget uses its own rail', summary(loop[4]))
+    check(loop[4]['widgetized'] and loop[4]['widget_rail'] == 'left', 'the other-side widget uses its own rail', summary(loop[4]))
     check(lands_in_periphery(loop[5]) and abs(center(loop[5])[0] - deep_x) < 2,
           'the five-step cycle wraps to its original side and remembered spot', summary(loop[5]))
     centered = stops(a, 'Edge', 1)[0]
@@ -322,7 +327,8 @@ try:
 
     # A parented GTK dialog skips both widget steps. Its repeated hint is a no-op and does not
     # consume the next cycle position.
-    dialog = launch_dialog('Modal', width * .5, height * .5)
+    dialog_name = 'Modal'
+    dialog = launch_dialog(dialog_name, width * .5, height * .5)
     ipc('window-rules/configure-view', {'id': dialog,
         'geometry': {'x': round(width * .5 - 360), 'y': round(height * .5 - 240), 'width': 720, 'height': 480}})
     dialog_loop = stops(dialog, 'Modal', 3)
@@ -333,15 +339,20 @@ try:
     dialog_left_x = center(dialog_loop[2])[0]
     ipc('window-rules/focus-view', {'id': dialog}); time.sleep(.1); hold()
     press_hint(dialog); time.sleep(.08); press_hint(dialog); time.sleep(.2)
-    no_op_repeat = view('Modal')
-    time.sleep(.2); press_hint(dialog); time.sleep(1.0)
-    next_dialog_step = view('Modal'); release()
+    no_op_repeat = view(dialog_name)
+    time.sleep(.35); press_hint(dialog); time.sleep(1.0)
+    next_dialog_step = view(dialog_name); release()
     check(no_op_repeat is not None and next_dialog_step is not None and
           abs(center(next_dialog_step)[0] - dialog_left_x) < 2 and
           math.dist(center(no_op_repeat), center(next_dialog_step)) > 20 and
           next_dialog_step['zone'] == 'continuous',
           'a dialog no-op repeat preserves its next start-relative periphery step',
           summary(next_dialog_step) if next_dialog_step else None)
+    dialog_process = clients[-1]
+    if dialog_process.poll() is None:
+        dialog_process.terminate()
+        dialog_process.wait(timeout=3)
+    wait_for(lambda: not [v for v in views() if v['title'] in (dialog_name, dialog_name + 'Owner')])
     close_all()
 
     # --- 2. Never in the periphery, cycled there: visibly scaled, as close to the center as it
@@ -360,7 +371,7 @@ try:
             # The first fix kept the whole window clear of the zone: 0.52 for this window.
             check(out['scale'] > .6, 'reference-sized: it lands bigger than a spot clear of the center zone (0.52)',
                   summary(out))
-        subprocess.run(['tests/headless.sh', 'run', 'grim', str(artifacts / f'fresh-{name}.png')], check=True)
+        subprocess.run(['grim', str(artifacts / f'fresh-{name}.png')], check=True)
         side = 1 if center(out)[0] < width / 2 else 2
         check(abs(memory(i, side) - center(out)[0]) < 2, f'{name}: that spot is its periphery memory')
         back = stops(i, name, 1)[0]
@@ -384,7 +395,7 @@ try:
           'with a center window at the edge, it lands clear of that window',
           dict(summary(out), overlap=overlap(out, edge_window), hang=round(hang(out), 3)))
     print(f'      beside the edge window: {summary(out)}, hang {hang(out):.3f}', flush=True)
-    subprocess.run(['tests/headless.sh', 'run', 'grim', str(artifacts / 'fresh-beside-edge.png')], check=True)
+    subprocess.run(['grim', str(artifacts / 'fresh-beside-edge.png')], check=True)
     close_all()
 
     # With other windows about, like the reference desktop: two in the left periphery, one in the center
@@ -401,7 +412,7 @@ try:
           'among other windows it takes the open side, clear of the center window and the others',
           dict(summary(out), covered=covered))
     print(f'      crowded: {summary(out)}, hang {hang(out):.3f}', flush=True)
-    subprocess.run(['tests/headless.sh', 'run', 'grim', str(artifacts / 'fresh-crowded.png')], check=True)
+    subprocess.run(['grim', str(artifacts / 'fresh-crowded.png')], check=True)
     close_all()
 
     # --- A periphery memory that zone settings have since put in the center's softness band.

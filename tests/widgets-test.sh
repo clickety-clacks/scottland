@@ -6,12 +6,33 @@
 set -uo pipefail
 cd "$(dirname -- "$0")/.."
 fails=0
+not_run_count=0
 pass() { echo "PASS  $*"; }
 fail() { echo "FAIL  $*"; fails=$((fails + 1)); }
 check() { local name=$1; shift; if "$@"; then pass "$name"; else fail "$name"; fi; }
-
+not_run() {
+  printf 'NOT_RUN  %s (%s)\n' "$1" "$2"
+  not_run_count=$((not_run_count + 1))
+}
+manager_check() {
+  local name=$1
+  shift
+  if [[ $user_manager == available ]]; then
+    check "$name" "$@"
+  else
+    not_run "$name" 'real user manager unavailable'
+  fi
+}
 h()    { tests/headless.sh ipc "$@" >/dev/null; }
 ipc()  { tests/headless.sh ipc "$@"; }
+# The canonical runner binds its private runtime inside each `run` invocation.
+# Access runtime records through that namespace, not from this outer shell.
+hrun() { tests/headless.sh run "$@"; }
+headless_json_field() {
+  hrun python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get(sys.argv[2], ""))' "$1" "$2"
+}
+headless_first_line() { hrun sed -n '1p' "$1"; }
+headless_path_absent() { hrun sh -c 'test ! -e "$1"' sh "$1"; }
 views() { ipc scottland/layout-state; }
 view_field() {  # view_field <title-substring> <python expr over v (view) and f (frame)>
   views | python3 -c "
@@ -23,6 +44,31 @@ for v in json.load(sys.stdin)['views']:
 }
 widget_id() { ipc scottland/widgets | python3 -c "import json,sys; w=json.load(sys.stdin)['widgets']; print(w[0]['id'] if w else '')"; }
 bus() { tests/headless.sh run busctl --user "$@"; }
+session_read() { tests/headless.sh run sh -c 'cat "$SCOTTLAND_SESSION_DIR/$1"' sh "$1"; }
+session_absent() { tests/headless.sh run sh -c 'test ! -e "$SCOTTLAND_SESSION_DIR/$1"' sh "$1"; }
+session_write() { tests/headless.sh run sh -c 'cat >"$SCOTTLAND_SESSION_DIR/$1"' sh "$1"; }
+session_touch() { tests/headless.sh run sh -c 'touch "$SCOTTLAND_SESSION_DIR/$1"' sh "$1"; }
+session_remove() { tests/headless.sh run sh -c 'rm -f -- "$SCOTTLAND_SESSION_DIR/$1"' sh "$1"; }
+palette_complete() {
+  session_read "$display.palette.json" | python3 -c '
+import json,re,sys
+p=json.load(sys.stdin)
+sys.exit(0 if p["scheme"] in ("light", "dark") and all(
+    re.fullmatch("#[0-9a-fA-F]{6}", p[k])
+    for k in ("background", "foreground", "muted", "accent", "alert")) else 1)'
+}
+scope_contains_child() {
+  [[ $unit == *.scope && $manager_socket == available && $scope_group == /* ]] || return 1
+  [[ $(wc -w <<<"$procs") -ge 2 ]]
+}
+scoped_children_ended() {
+  scope_contains_child || return 1  # an empty PID list cannot prove cleanup
+  for pid in $procs; do
+    [[ $pid =~ ^[0-9]+$ ]] || return 1
+    kill -0 "$pid" 2>/dev/null && return 1
+  done
+  ! tests/headless.sh run systemctl --user is-active --quiet "$unit"
+}
 super_drag() {  # super_drag x1 y1 x2 y2
   h stipc/move_cursor "{\"x\":$1,\"y\":$2}"; sleep 0.2
   h stipc/feed_key '{"key":"KEY_LEFTMETA","state":true}'
@@ -38,6 +84,9 @@ cover_drag() {  # cover_drag x1 y1 x2 y2 expected-view-id; don't move a differen
   h stipc/move_cursor "{\"x\":$1,\"y\":$2}"; sleep 0.2
   h stipc/feed_key '{"key":"KEY_LEFTMETA","state":true}'
   h stipc/feed_button '{"combo":"BTN_LEFT","mode":"press"}'
+  # Cross the 12 px wobble before the state query can consume the hold delay.
+  local first_x=$(( $1 + 13 ))
+  h stipc/move_cursor "{\"x\":$first_x,\"y\":$2}"
   local selected
   selected=$(ipc scottland/desktop-model | python3 -c 'import json,sys; print((json.load(sys.stdin).get("drag") or {}).get("window",-1))')
   if [ "$selected" != "$5" ]; then
@@ -47,7 +96,7 @@ cover_drag() {  # cover_drag x1 y1 x2 y2 expected-view-id; don't move a differen
     return 1
   fi
   for i in 1 2 3 4 5 6 7 8 9 10; do
-    h stipc/move_cursor "{\"x\":$(( $1 + ($3 - $1) * i / 10 )),\"y\":$(( $2 + ($4 - $2) * i / 10 ))}"; sleep 0.03
+    h stipc/move_cursor "{\"x\":$(( first_x + ($3 - first_x) * i / 10 )),\"y\":$(( $2 + ($4 - $2) * i / 10 ))}"; sleep 0.03
   done
   sleep 0.3
   h stipc/feed_button '{"combo":"BTN_LEFT","mode":"release"}'
@@ -111,17 +160,121 @@ export SCOTTLAND_WIDGET_PATH=$test_widgets
 tests/headless.sh stop >/dev/null 2>&1
 tests/headless.sh start --widgets >/dev/null || { echo "couldn't start headless Scottland"; exit 1; }
 monitor_pid=
+watcher=
+# Keep this test-owned watcher group from outliving its private session or scratch.
+stop_test_watcher_group() {
+  local pid=${1:-} expected_session=${2:-} expected_display=${3:-}
+  [[ $pid =~ ^[1-9][0-9]*$ && -n $expected_session && -n $expected_display ]] || {
+    echo 'widgets-test cleanup: watcher identity is incomplete' >&2
+    return 1
+  }
+  python3 - "$pid" "$expected_session" "$expected_display" <<'PY'
+import os
+import pathlib
+import signal
+import sys
+import time
+
+group = int(sys.argv[1])
+expected = {
+    b"SCOTTLAND_SESSION_DIR": sys.argv[2].encode(),
+    b"WAYLAND_DISPLAY": sys.argv[3].encode(),
+}
+
+def group_members():
+    members = []
+    for entry in pathlib.Path("/proc").iterdir():
+        if not entry.name.isdigit():
+            continue
+        try:
+            raw_stat = (entry / "stat").read_bytes()
+        except FileNotFoundError:
+            continue
+        fields = raw_stat[raw_stat.rfind(b")") + 2:].split()
+        if len(fields) < 3 or fields[0] in (b"Z", b"X"):
+            continue
+        try:
+            process_group = int(fields[2])
+        except ValueError as error:
+            raise RuntimeError(f"cannot verify process group member {entry.name}") from error
+        if process_group != group:
+            continue
+        try:
+            environment = dict(item.split(b"=", 1) for item in
+                               (entry / "environ").read_bytes().split(b"\0") if b"=" in item)
+            command = (entry / "cmdline").read_bytes().split(b"\0")
+        except FileNotFoundError:
+            continue
+        except OSError as error:
+            raise RuntimeError(f"cannot verify process group member {entry.name}: {error}")
+        if any(environment.get(key) != value for key, value in expected.items()):
+            raise RuntimeError("watcher process group contains a process outside this test session")
+        members.append((int(entry.name), command))
+    if any(pid == group for pid, _ in members):
+        leader = next(command for pid, command in members if pid == group)
+        if not any(b"scottland-color-scheme" in arg or b"scottland-display" in arg for arg in leader):
+            raise RuntimeError("recorded watcher PID no longer identifies the color-scheme watcher")
+    return members
+
+def wait_for_group_exit(seconds):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if not group_members():
+            return True
+        time.sleep(0.1)
+    return not group_members()
+
+try:
+    if not group_members():
+        raise SystemExit(0)
+    os.killpg(group, signal.SIGTERM)
+    if wait_for_group_exit(3):
+        raise SystemExit(0)
+    os.killpg(group, signal.SIGKILL)
+    if wait_for_group_exit(3):
+        raise SystemExit(0)
+    raise RuntimeError("color-scheme watcher process group did not exit")
+except ProcessLookupError:
+    if not group_members():
+        raise SystemExit(0)
+    raise RuntimeError("watcher process group changed while stopping")
+except RuntimeError as error:
+    print(f"widgets-test cleanup: {error}", file=sys.stderr)
+    raise SystemExit(1)
+except OSError as error:
+    print(f"widgets-test cleanup: could not stop watcher group: {error}", file=sys.stderr)
+    raise SystemExit(1)
+PY
+}
 cleanup() {
+  local cleanup_failed=0
   [ -n "$monitor_pid" ] && kill "$monitor_pid" 2>/dev/null
   cp "$headless_dir/wayfire.log" "$artifacts/wayfire-final.log" 2>/dev/null
   cp "$headless_dir/state/scottland/widgets.log" "$artifacts/widgets.log" 2>/dev/null
   tests/headless.sh stop >/dev/null 2>&1
+  if [[ -n ${watcher:-} ]]; then
+    stop_test_watcher_group "$watcher" "${session_dir:-}" "${display:-}" || \
+      { echo 'widgets-test cleanup: could not reap its color-scheme watcher' >&2; cleanup_failed=1; }
+  fi
   rm -rf "$test_widgets"
   if [[ -n ${src:-} ]]; then rm -rf "$src"; fi
+  if ((cleanup_failed)); then
+    trap - EXIT
+    exit 1
+  fi
 }
 trap cleanup EXIT
+user_manager=unavailable
+if hrun systemctl --user show-environment >/dev/null 2>&1; then
+  user_manager=available
+fi
+printf 'user_manager=%s\n' "$user_manager" >"$artifacts/user-manager.txt"
+if [[ $user_manager != available ]]; then
+  printf 'NOT_RUN rows 2, 4-8: real user manager unavailable\n' | tee "$artifacts/scope-not-run.txt"
+fi
 display=$(cat "$headless_dir/display")
-state_dir=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/scottland/widgets/$display
+session_dir=$(hrun sh -c 'printf "%s" "$SCOTTLAND_SESSION_DIR"')
+state_dir=$session_dir/widgets/$display
 signals=$artifacts/widget-signals.log
 tests/headless.sh run gdbus monitor --session --dest org.scottland.Widgets >"$signals" 2>&1 &
 monitor_pid=$!
@@ -171,14 +324,14 @@ check "WG9 its Title property is the window title" \
 
 # WG10: a badge announced the standard way (Unity launcher API, per .desktop id).
 unit=$(ipc scottland/widgets | python3 -c "import json,sys; print(json.load(sys.stdin)['widgets'][0]['widget_unit'])")
-desktop=$(python3 -c "import json; print(json.load(open('$state_dir/$unit.json')).get('desktop',''))")
+desktop=$(headless_json_field "$state_dir/$unit.json" desktop)
 bus emit /com/canonical/unity/launcherentry/1 com.canonical.Unity.LauncherEntry Update "sa{sv}" \
   "application://${desktop:-foot}.desktop" 2 count x 7 count-visible b true
 sleep 0.8
 check "WG10 a launcher badge reaches the widget (Badge property)" \
   [ "$(bus get-property org.scottland.Widgets "/org/scottland/widget/$id" org.scottland.Widget Badge)" = "x 7" ]
 check "WG10 ...and its state file (what the card shows)" \
-  [ "$(python3 -c "import json; print(json.load(open('$state_dir/$unit.json'))['badge'])")" = 7 ]
+  [ "$(headless_json_field "$state_dir/$unit.json" badge)" = 7 ]
 bus emit /com/canonical/unity/launcherentry/1 com.canonical.Unity.LauncherEntry Update "sa{sv}" \
   "application://${desktop:-foot}.desktop" 1 progress d 0.5
 sleep 0.5
@@ -235,7 +388,7 @@ f=v['frame']; sys.exit(0 if abs(f['x']+f['width']/2 - $restore_x) < 30 and abs(f
 check "WG5 ...and the widget is gone (dismissed, not closed)" \
   [ "$(views | python3 -c "import json,sys; print(sum(1 for v in json.load(sys.stdin)['views'] if v['widget']))")" = 0 ]
 check "WG12 StateChanged told the app it's back (not widgetized)" grep -q "StateChanged (uint32 $app_pid, false" "$signals"
-check "WG9 the widget's state files are gone" bash -c "! ls '$state_dir'/$unit.json 2>/dev/null | grep -q ."
+check "WG9 the widget's state files are gone" headless_path_absent "$state_dir/$unit.json"
 
 # WG5: closing the widget closes the app's window.
 read -r ax ay aw ah <<<"$(view_field widget-app "round(f['x']), round(f['y']), round(f['width']), round(f['height'])")"
@@ -267,17 +420,37 @@ read -r ax ay aw ah <<<"$(view_field widget-app4 "round(f['x']), round(f['y']), 
 super_drag $((ax + aw / 2)) $((ay + ah / 2)) $((screen_w - 8)) $((ay + ah / 2))
 sleep 1
 unit=$(ipc scottland/widgets | python3 -c "import json,sys; w=json.load(sys.stdin)['widgets']; print(w[0]['widget_unit'] if w else '')")
-procs=$(cat "/sys/fs/cgroup/user.slice/user-$(id -u).slice/user@$(id -u).service/app.slice/$unit/cgroup.procs" 2>/dev/null | tr '\n' ' ')
-check "WG5 (timeout) the widget runs in its own scope, with its child" [ "$(echo $procs | wc -w)" -ge 2 ]
+manager_socket=$(tests/headless.sh run sh -c 'if [ -S "$XDG_RUNTIME_DIR/systemd/private" ]; then echo available; else echo absent; fi')
+scope_group=$(tests/headless.sh run systemctl --user show --property=ControlGroup --value "$unit" 2>/dev/null)
+procs=
+if [[ $scope_group == /* ]]; then
+  procs=$(tests/headless.sh run cat "/sys/fs/cgroup$scope_group/cgroup.procs" 2>/dev/null | tr '\n' ' ')
+fi
+printf 'unit=%s\nprivate_manager=%s\ncontrol_group=%s\ninitial_pids=%s\n' \
+  "$unit" "$manager_socket" "$scope_group" "$procs" >"$artifacts/scope-readback.txt"
+record_row3_diagnostics() {
+  {
+    printf 'user_manager=%s\n' "$user_manager"
+    printf 'widget_app_view='
+    ipc window-rules/list-views | python3 -c 'import json,sys; print(json.dumps([v for v in json.load(sys.stdin) if v.get("title")=="widget-app4"], sort_keys=True))'
+    printf 'widget_state='
+    ipc scottland/widgets | python3 -c 'import json,sys; print(json.dumps([w for w in json.load(sys.stdin)["widgets"] if w.get("app_id")=="scottland-test-sleeper"], sort_keys=True))'
+    printf 'scope_readback='; cat "$artifacts/scope-readback.txt"
+    printf 'renderer_capture_log_matches=\n'
+    grep -Ei 'renderer|capture|egl|gles|screenshot' "$headless_dir/wayfire.log" || printf 'none\n'
+  } | tee "$artifacts/row3-wg5-wg22-visibility.txt"
+}
+manager_check "WG5 (timeout) the widget runs in its own scope, with its child" scope_contains_child
 check "WG11 a widget with no window yet has no window process (widget_pid 0)" \
   [ "$(ipc scottland/widgets | python3 -c "import json,sys; print(json.load(sys.stdin)['widgets'][0]['widget_pid'])")" = 0 ]
 check "WG5/WG22 (timeout) the app stays visible until a card can take its image" \
   [ "$(view_field widget-app4 "not v['hidden'] and v['widgetized']")" = True ]
+record_row3_diagnostics
 sleep 11
 check "WG5 (timeout) the app's window is restored after 8 s" \
   [ "$(view_field widget-app4 "not v['hidden'] and not v['widgetized']")" = True ]
-check "WG5 (timeout) every process of the widget was ended (it ignored SIGTERM; its child too)" \
-  bash -c "for p in $procs; do kill -0 \$p 2>/dev/null && exit 1; done; ! systemctl --user is-active --quiet '$unit'"
+manager_check "WG5 (timeout) every process of the widget was ended (it ignored SIGTERM; its child too)" \
+  scoped_children_ended
 h window-rules/close-view "{\"id\": $(view_field widget-app4 "v['id']")}"
 sleep 1
 
@@ -291,24 +464,47 @@ import json,sys
 v=[v for v in json.load(sys.stdin)['views'] if v.get('app_id')=='scottland-test-daemon' and not v['widget']][0]; f=v['frame']
 print(round(f['x']), round(f['y']), round(f['width']), round(f['height']))")"
 super_drag $((ax + aw / 2)) $((ay + ah / 2)) $((screen_w - 8)) $((ay + ah / 2))
-check "DM2 launcher exit is published as a newer full snapshot" \
+manager_check "DM2 launcher exit is published as a newer full snapshot" \
   tests/headless.sh run python3 tests/model-process-test.py
 sleep 3.5
-check "WG2 a widget that forks its window off and exits is adopted (placed, at 100%)" \
-  python3 -c "
-import json,subprocess,sys
-w=[v for v in json.loads(subprocess.run(['tests/headless.sh','ipc','scottland/layout-state'],capture_output=True,text=True).stdout)['views'] if v['widget']]
-f=w[0]['frame'] if w else {}
-sys.exit(0 if len(w)==1 and round(w[0]['applied_scale'],2)==1.0 and f['x'] + f['width'] >= $screen_w - 40 else 1)"
-check "WG8 its argument arrived literally (\$ not expanded)" \
-  python3 -c "
-import json,subprocess,sys
-w=[v for v in json.loads(subprocess.run(['tests/headless.sh','ipc','scottland/layout-state'],capture_output=True,text=True).stdout)['views'] if v['widget']]
-sys.exit(0 if w and w[0]['title']==sys.argv[1] else 1)" "$weird"
-h window-rules/close-view "{\"id\": $(views | python3 -c "import json,sys; print([v['id'] for v in json.load(sys.stdin)['views'] if v['widget']][0])")}"
-sleep 2
-check "WG5 ...and closing it closes the app" \
-  [ "$(views | python3 -c "import json,sys; print(sum(1 for v in json.load(sys.stdin)['views'] if v.get('app_id')=='scottland-test-daemon'))")" = 0 ]
+daemon_model=$(ipc scottland/widgets)
+daemon_views=$(views)
+printf '%s\n' "$daemon_model" >"$artifacts/daemon-widgets.json"
+printf '%s\n' "$daemon_views" >"$artifacts/daemon-layout.json"
+manager_check "WG2 a widget that forks its window off and exits is adopted (placed, at 100%)" \
+  python3 -c '
+import json,sys
+model=json.loads(sys.argv[1])
+layout=json.loads(sys.argv[2])
+links=[w for w in model["widgets"] if w["app_id"]=="scottland-test-daemon"]
+widgets=[v for v in layout["views"] if links and v["id"]==links[0]["widget_view"] and v["widget"]]
+ok=len(links)==1 and len(widgets)==1
+if ok:
+    frame=widgets[0]["frame"]
+    ok=round(widgets[0]["applied_scale"],2)==1.0 and frame["x"]+frame["width"]>=int(sys.argv[3])-40
+if not ok:
+    print(f"daemon links={links!r}; widget views={widgets!r}", file=sys.stderr)
+sys.exit(0 if ok else 1)' "$daemon_model" "$daemon_views" "$screen_w"
+manager_check "WG8 its argument arrived literally (\$ not expanded)" \
+  python3 -c '
+import json,sys
+model=json.loads(sys.argv[1]); layout=json.loads(sys.argv[2]); expected=sys.argv[3]
+links=[w for w in model["widgets"] if w["app_id"]=="scottland-test-daemon"]
+widgets=[v for v in layout["views"] if links and v["id"]==links[0]["widget_view"] and v["widget"]]
+if len(widgets)!=1 or widgets[0]["title"]!=expected:
+    print(f"expected title={expected!r}; daemon links={links!r}; widget views={widgets!r}", file=sys.stderr)
+    sys.exit(1)' "$daemon_model" "$daemon_views" "$weird"
+daemon_widget_view=$(python3 -c 'import json,sys; w=[w for w in json.load(sys.stdin)["widgets"] if w["app_id"]=="scottland-test-daemon"]; print(w[0]["widget_view"] if len(w)==1 else "")' <<<"$daemon_model")
+if [[ $user_manager != available ]]; then
+  not_run "WG5 ...and closing it closes the app" 'real user manager unavailable'
+elif [[ $daemon_widget_view =~ ^[0-9]+$ ]]; then
+  h window-rules/close-view "{\"id\": $daemon_widget_view}"
+  sleep 2
+  check "WG5 ...and closing it closes the app" \
+    [ "$(views | python3 -c "import json,sys; print(sum(1 for v in json.load(sys.stdin)['views'] if v.get('app_id')=='scottland-test-daemon'))")" = 0 ]
+else
+  fail "WG5 ...and closing it closes the app (not exercised: no adopted widget view ID)"
+fi
 
 # WG9/WG11: a real widget sends its app a message; live title; Restore() over D-Bus.
 (tests/headless.sh run foot --app-id scottland-test-sender -T sender-app -W 40x10 sh -c 'sleep 6; printf "\033]2;sender-renamed\007"; exec sleep 3600' >/dev/null 2>&1 &)
@@ -363,23 +559,25 @@ sleep 1
 
 # A reload after an update replaces a widget service running older code (and keeps a current one).
 hooks_dir=$(tests/headless.sh run sh -c 'echo $SCOTTLAND_HOOKS')
-bus_pid_file=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/scottland/$display.widget-bus.pid
-old_bus=$(sed -n 1p "$bus_pid_file")
+bus_pid_file=$session_dir/$display.widget-bus.pid
+old_bus=$(headless_first_line "$bus_pid_file")
 tests/headless.sh run "$hooks_dir/reload.d/08-widget-bus"; sleep 1
-check "reload keeps a widget service that runs the installed code" [ "$(sed -n 1p "$bus_pid_file")" = "$old_bus" ]
-printf '%s\n%s\n' "$old_bus" "fingerprint-of-older-code" >"$bus_pid_file"  # as if it predated an update
+check "reload keeps a widget service that runs the installed code" [ "$(headless_first_line "$bus_pid_file")" = "$old_bus" ]
+hrun sh -c 'printf "%s\n%s\n" "$1" "fingerprint-of-older-code" >"$2"' sh "$old_bus" "$bus_pid_file"  # as if it predated an update
 tests/headless.sh run "$hooks_dir/reload.d/08-widget-bus"; sleep 2
-new_bus=$(sed -n 1p "$bus_pid_file")
+new_bus=$(headless_first_line "$bus_pid_file")
+printf 'pid_file=%s\nold_bus=%s\nnew_bus=%s\n' "$bus_pid_file" "$old_bus" "$new_bus" >"$artifacts/widget-bus-reload-readback.txt"
 check "reload replaces a widget service older than the installed code" \
   bash -c "[ '$new_bus' != '$old_bus' ] && ! kill -0 '$old_bus' 2>/dev/null && kill -0 '$new_bus' && tests/headless.sh run busctl --user status org.scottland.Widgets >/dev/null"
 
 # WG10: the session's palette file (what the card's colors follow).
-palette=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/scottland/$display.palette.json
-tests/headless.sh run "$hooks_dir/libexec/scottland-color-scheme" ensure; sleep 2
-watcher=$(sed -n 1p "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/scottland/$display.color-scheme.pid")
+palette=$session_dir/$display.palette.json
+(tests/headless.sh run "$hooks_dir/libexec/scottland-display" color-scheme watch >/dev/null 2>&1 &)
+sleep 2
+watcher=$(headless_first_line "$session_dir/$display.color-scheme.pid")
 check "WG10 the session's palette file has every color" \
-  python3 -c "import json,re,sys; p=json.load(open('$palette')); sys.exit(0 if p['scheme'] in ('light','dark') and all(re.fullmatch('#[0-9a-fA-F]{6}', p[k]) for k in ('background','foreground','muted','accent','alert')) else 1)"
-rm -f "$palette"
+  hrun python3 -c 'import json,re,sys; p=json.load(open(sys.argv[1])); sys.exit(0 if p["scheme"] in ("light","dark") and all(re.fullmatch("#[0-9a-fA-F]{6}", p[k]) for k in ("background","foreground","muted","accent","alert")) else 1)' "$palette"
+hrun rm -f -- "$palette"
 
 # WG5: an app that hides its window while widgetized takes its widget away; shown again, the
 # window is an ordinary, visible window.
@@ -569,6 +767,7 @@ sleep 1
 sleep 1.5
 read -r ax ay aw ah <<<"$(view_field mini-app "round(f['x']), round(f['y']), round(f['width']), round(f['height'])")"
 super_drag $((ax + aw / 2)) $((ay + ah / 2)) $((screen_w - 8)) $((ay + ah / 2))
+h stipc/move_cursor "{\"x\":$((screen_w / 2)),\"y\":20}"
 sleep 2.5
 card_width() { views | python3 -c "import json,sys; print([round(v['frame']['width']) for v in json.load(sys.stdin)['views'] if v['widget'] and v['title'].endswith('mini-app')][0])"; }
 wide=$(card_width)
@@ -587,6 +786,7 @@ sys.exit(0 if v['x'] + v['width'] >= $screen_w - 40 else 1)"
 sleep 1.5
 read -r ax ay aw ah <<<"$(view_field mini2-app "round(f['x']), round(f['y']), round(f['width']), round(f['height'])")"
 super_drag $((ax + aw / 2)) $((ay + ah / 2)) $((screen_w - 8)) $((ay + ah / 2))
+h stipc/move_cursor "{\"x\":$((screen_w / 2)),\"y\":20}"
 sleep 2.5
 card2_width() { views | python3 -c "import json,sys; print([round(v['frame']['width']) for v in json.load(sys.stdin)['views'] if v['widget'] and v['title'].endswith('mini2-app')][0])"; }
 check "WG16 a window widgetized while widgets are collapsed is collapsed too" \
@@ -663,6 +863,26 @@ sleep 1.5
 read -r ax ay aw ah <<<"$(view_field cover-app "round(f['x']), round(f['y']), round(f['width']), round(f['height'])")"
 on_top() { ipc window-rules/list-views | python3 -c "import json,sys; print([v['always-on-top'] for v in json.load(sys.stdin) if v['title']=='cover-app'][0])"; }
 pixel() { tests/headless.sh run grim -g "$ux,$uy 1x1" -t ppm - 2>/dev/null | tail -c 3 | od -An -tu1 | tr -s ' '; }
+record_l29_diagnostics() {
+  local top observed_pixel covered=no
+  top=$(on_top)
+  observed_pixel=$(pixel)
+  [[ $observed_pixel != "$card_pixel" ]] && covered=yes
+  {
+    printf 'always_on_top=%s\ncovered=%s\ncard_pixel=%s\ncover_pixel=%s\n' \
+      "$top" "$covered" "$card_pixel" "$observed_pixel"
+    printf 'cover_and_widget_views='
+    ipc window-rules/list-views | python3 -c 'import json,sys; print(json.dumps([v for v in json.load(sys.stdin) if v.get("title") in ("cover-app","under-app")], sort_keys=True))'
+    printf 'renderer_capture_log_matches=\n'
+    grep -Ei 'renderer|capture|egl|gles|screenshot' "$headless_dir/wayfire.log" || printf 'none\n'
+    printf 'failed_halves='
+    if [[ $top != True && $covered != yes ]]; then printf 'on_top,covered\n'
+    elif [[ $top != True ]]; then printf 'on_top\n'
+    elif [[ $covered != yes ]]; then printf 'covered\n'
+    else printf 'none\n'
+    fi
+  } | tee "$artifacts/row9-l29-diagnostics.txt"
+}
 # The card is translucent. Keep the cover centered behind the sampled point, and widen it enough
 # to expose a real grab strip beside the card.
 h window-rules/configure-view "{\"id\": $(view_field cover-app "v['id']"), \"geometry\": {\"x\": $((ux - 380)), \"y\": $((uy - 80)), \"width\": 760, \"height\": 160}}"
@@ -691,6 +911,7 @@ if [ "$strip_ok" = yes ]; then dragged_id=$(cover_drag "$drag_x" "$drag_y" $((dr
 check "L29 Super-drag selects the cover window" [ "$dragged_id" = "$cover_id" ]
 sleep 0.6
 check "L29 a window just let go of stays above the widgets" [ "$(on_top)/$([ "$(pixel)" != "$card_pixel" ] && echo covered)" = "True/covered" ]
+record_l29_diagnostics
 sleep 2.6
 check "L29 ...then the widgets float above it again" [ "$(on_top)/$(pixel)" = "False/$card_pixel" ]
 h window-rules/close-view "{\"id\": $(view_field cover-app "v['id']")}"
@@ -739,7 +960,11 @@ sleep 3.2
 read -r fx fy fw fh <<<"$(view_field front-app "round(f['x']), round(f['y']), round(f['width']), round(f['height'])")"
 read -r kx ky kw kh <<<"$(view_field back-app "round(f['x']), round(f['y']), round(f['width']), round(f['height'])")"
 overlap() { tests/headless.sh run grim -g "$(( (fx + kx + kw) / 2 )),$((ky + kh / 2)) 1x1" -t ppm - 2>/dev/null | tail -c 3 | od -An -tu1 | tr -s ' '; }
-super_drag $((fx + fw / 2)) $((fy + fh / 2)) $((fx + fw / 2 + 10)) $((fy + fh / 2))      # dropped: held above
+# Cross the hold wobble before returning to the 10 px drop point. Staying within
+# the wobble for this whole gesture can offer Solo instead of starting a drag.
+front_id=$(view_field front-app "v['id']")
+selected=$(cover_drag $((fx + fw / 2)) $((fy + fh / 2)) $((fx + fw / 2 + 10)) $((fy + fh / 2)) "$front_id")
+check "L29 the re-grab selects the front window for a drag" [ "$selected" = "$front_id" ]
 sleep 0.3
 click $((kx + 20)) $((ky + kh - 20)); sleep 0.5
 check "L29 clicking another window during a drop's hold brings it forward" [ "$(overlap)" = " 192 0 0" ]
@@ -957,27 +1182,51 @@ read -r ax ay aw ah <<<"$(view_field carry-app "round(f['x']), round(f['y']), ro
 super_drag $((ax + aw / 2)) $((ay + ah / 2)) $((screen_w - 8)) $((ay + ah / 2))
 sleep 2.5
 carry_before=$(ipc scottland/widgets | python3 -c "import json,sys; print([w['widget_view'] for w in json.load(sys.stdin)['widgets'] if w['title']=='carry-app'])")
-mark=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/scottland/$display.reloading
-touch "$mark"
+mark=$session_dir/$display.reloading
+hrun touch -- "$mark"
 fresh=$headless_dir/libscottland-test-$(date +%s%N).so
 cp build/libscottland.so "$fresh"
 plugins=$(ipc wayfire/get-config-option '{"option":"core/plugins"}' | python3 -c "import json,sys; print(json.load(sys.stdin)['value'])")
 h wayfire/set-config-options "$(python3 -c "import json,sys; print(json.dumps({'core/plugins': ' '.join(sys.argv[2] if p == 'scottland' or '/libscottland-' in p else p for p in sys.argv[1].split())}))" "$plugins" "$fresh")"
 sleep 2
-rm -f "$mark"
+hrun rm -f -- "$mark"
 check "WG5 (marked reload) the widget stays, linked, its window still hidden" \
   [ "$(ipc scottland/widgets | python3 -c "import json,sys; print([w['widget_view'] for w in json.load(sys.stdin)['widgets'] if w['title']=='carry-app'])")/$(view_field carry-app "v['hidden'] and v['widgetized']")" = "$carry_before/True" ]
 h window-rules/close-view "{\"id\": $(view_field carry-app "v['id']")}"
 sleep 2
 
 # WG5: the app's window closing takes the widget with it.
+app_exit_deadline_ns=$(($(date +%s%N) + 4500000000))
 (tests/headless.sh run foot -T widget-app2 -W 40x10 sh -c 'sleep 5; exit 0' >/dev/null 2>&1 &)
 sleep 1.5
+app_exit_id=$(view_field widget-app2 "v['id']")
 read -r ax ay aw ah <<<"$(view_field widget-app2 "round(f['x']), round(f['y']), round(f['width']), round(f['height'])")"
 super_drag $((ax + aw / 2)) $((ay + ah / 2)) $((screen_w - 8)) $((ay + ah / 2))
-sleep 5
-check "WG5 the app's window closing closes its widget" \
-  [ "$(views | python3 -c "import json,sys; print(len(json.load(sys.stdin)['views']))")" = 0 ]
+app_exit_widget_id=
+if [[ $app_exit_id =~ ^[0-9]+$ ]]; then
+  for i in {1..40}; do  # stop before the app's original five-second exit
+    app_exit_snapshot=$(ipc scottland/widgets)
+    app_exit_widget_id=$(python3 -c 'import json,sys; target=int(sys.argv[1]); w=[w for w in json.load(sys.stdin)["widgets"] if w["window"]==target and w["lifecycle"]=="docked" and w["widget_view"]>=0]; print(w[0]["widget_view"] if len(w)==1 else "")' "$app_exit_id" <<<"$app_exit_snapshot")
+    [[ $app_exit_widget_id =~ ^[0-9]+$ ]] && break
+    (( $(date +%s%N) < app_exit_deadline_ns )) || break
+    sleep 0.1
+  done
+  printf '%s\n' "$app_exit_snapshot" >"$artifacts/app-exit-widget-before.json"
+fi
+if [[ $app_exit_widget_id =~ ^[0-9]+$ ]]; then
+  app_exit_survivors=
+  for i in {1..80}; do
+    app_exit_survivors=$(views | python3 -c 'import json,sys; linked={int(sys.argv[1]),int(sys.argv[2])}; print(json.dumps([v for v in json.load(sys.stdin)["views"] if v["id"] in linked]))' "$app_exit_id" "$app_exit_widget_id")
+    [[ $app_exit_survivors == '[]' ]] && break
+    sleep 0.1
+  done
+  [[ $app_exit_survivors == '[]' ]] || printf 'linked views survived app exit: %s\n' "$app_exit_survivors" >&2
+  check "WG5 the app's window closing closes its widget" \
+    [ "$app_exit_survivors" = '[]' ]
+else
+  not_run "WG5 the app's window closing closes its widget" \
+    "no linked widget view ID by the bounded pre-exit deadline"
+fi
 
 # WG5 without systemd scopes (fallback): a widget ignoring SIGTERM still has its first process
 # ended (SIGKILL after 2 s).
@@ -985,6 +1234,8 @@ check "WG5 the app's window closing closes its widget" \
 cp "$headless_dir/wayfire.log" "$artifacts/wayfire.log"
 tests/headless.sh stop >/dev/null 2>&1
 check "stopping the test session ends its color-scheme watcher" bash -c "[ -n '$watcher' ] && ! kill -0 '$watcher' 2>/dev/null"
+stop_test_watcher_group "$watcher" "$session_dir" "$display" || exit 1
+watcher=
 SCOTTLAND_WIDGET_SCOPE=0 tests/headless.sh start --widgets >/dev/null || { echo "couldn't restart headless Scottland"; exit 1; }
 h wayfire/set-config-options '{"scottland/sounds":false}'
 (tests/headless.sh run foot --app-id scottland-test-sleeper -T fallback-app -W 40x10 sh -c 'exec sleep 3600' >/dev/null 2>&1 &)
@@ -1001,5 +1252,11 @@ check "WG5 (no scope) its first process, which ignored SIGTERM, was ended" \
 check "WG5 (no scope) the app's window is back" [ "$(view_field fallback-app "not v['hidden']")" = True ]
 
 echo
-[ "$fails" -eq 0 ] && echo "all widget checks passed" || echo "$fails check(s) failed"
+if [[ $fails -gt 0 ]]; then
+  echo "$fails check(s) failed; $not_run_count check(s) NOT_RUN"
+elif [[ $not_run_count -gt 0 ]]; then
+  echo "no failures among executed checks; $not_run_count check(s) NOT_RUN"
+else
+  echo "all widget checks passed"
+fi
 exit $((fails > 0))

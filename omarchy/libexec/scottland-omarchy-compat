@@ -1,0 +1,71 @@
+#!/bin/bash
+# Check the installed Omarchy series before handing a session to Scottland.
+# scottland-compat decides; this adds the session fallback and its notices.
+set -euo pipefail
+
+script_dir=$(cd -- "$(dirname -- "$0")" && pwd)
+version=$(omarchy-version 2>/dev/null || true)
+
+message="Scottland cannot start with Omarchy ${version:-unknown}. Omarchy is running."
+
+notify() {
+  printf '%s\n' "$message" >&2
+  # Compatibility notices describe this attempt and should not be restored on login.
+  if command -v omarchy-notification-send >/dev/null &&
+     omarchy-notification-send -u critical -t 15000 --transient 'Scottland compatibility' "$message"; then
+    return
+  fi
+  if command -v notify-send >/dev/null && notify-send -u critical -t 15000 -h boolean:transient:true 'Scottland compatibility' "$message"; then
+    return
+  fi
+  if command -v omarchy-osd >/dev/null; then
+    omarchy-osd -m "$message" -d 15000
+  fi
+}
+
+case ${1:---check} in
+  --check)
+    "$script_dir/scottland-compat" >/dev/null 2>&1 && exit 0
+    printf '%s\n' "$message" >&2
+    exit 1 ;;
+  --notify)
+    notify ;;
+  --notify-in-session)
+    # A fallback notice belongs to the recovered authenticated login only.
+    gdbus wait --session --timeout 20 org.freedesktop.Notifications || true
+    # If that session already ended, a later login must not get its notice.
+    case $(loginctl show-session "${2:?}" -p Service --value 2>/dev/null) in
+      sddm-autologin|omarchy-login) ;;
+      *) exit 0 ;;
+    esac
+    notify ;;
+  --notify-projection-failure)
+    selection=/var/lib/scottland/greetd-selection
+    [[ -r $selection ]] || exit 0
+    selected=$(<"$selection")
+    [[ $selected == scottland-* ]] || exit 0
+    failed=false
+    for marker in /run/scottland-greetd/config-failed /run/scottland-greetd/greeter-status/failed; do
+      if [[ -r $marker && $(<"$marker") == "$selected" ]]; then
+        failed=true
+      fi
+    done
+    "$failed" || exit 0
+    sid=$(loginctl show-user "$UID" -p Display --value 2>/dev/null) || exit 0
+    [[ -n $sid && $(loginctl show-session "$sid" -p Service --value 2>/dev/null) == omarchy-login ]] || exit 0
+    state="${XDG_STATE_HOME:-$HOME/.local/state}/scottland"
+    recovered=$state/greetd-recovered
+    [[ ! -r $recovered || $(<"$recovered") != "$selected" ]] || exit 0
+    gdbus wait --session --timeout 20 org.freedesktop.Notifications || true
+    [[ $(loginctl show-user "$UID" -p Display --value 2>/dev/null) == "$sid" ]] || exit 0
+    [[ $(<"$selection") == "$selected" ]] || exit 0
+    mkdir -p -- "$state"
+    printf '%s\n' "$selected" >"$recovered"
+    if "$0" --check 2>/dev/null; then
+      message="Scottland could not prepare the Omarchy login. Omarchy is running."
+    fi
+    notify ;;
+  --fallback)
+    exec pkexec /usr/lib/scottland/scottland-session-helper fallback "${XDG_SESSION_ID:-}" ;;
+  *) printf 'usage: %s --check|--notify|--notify-in-session <id>|--fallback\n' "$0" >&2; exit 2 ;;
+esac

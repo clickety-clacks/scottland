@@ -16,12 +16,20 @@
     wf::option_wrapper_t<wf::keybinding_t> navigate_down{"scottland/navigate_down"};
     std::set<uint32_t> swallowed_keys, alt_keys, held_keys;
     std::set<uint32_t> filter_keys;
+    bool filter_opening_space = false;
     uint32_t alt_pressed_time = 0;
     std::shared_ptr<scottland::windowing::center_switcher_node> filter_preview;
     wf::output_t *filter_output = nullptr;
     // Return opens a focused widget once per physical press, before the widget or its key layer
     // can receive it. Keep its release from reaching the app window that replaced the widget.
     std::set<std::pair<wlr_input_device*, uint32_t>> widget_return_keys;
+    // Probe the binding repository before temporarily bypassing its inactive Alt+Space
+    // accelerator. The impossible binding follows the same enabled-state convention as
+    // key_layers: set_enabled(false) must never cross an already disabled repository.
+    wf::option_sptr_t<wf::keybinding_t> app_alt_space_probe = wf::create_option(
+        wf::keybinding_t{0x80000000u, 0xffffffffu});
+    wf::key_callback app_alt_space_probe_callback = [] (const wf::keybinding_t&) { return true; };
+    std::map<wlr_keyboard_key_event*, bool> app_alt_space_events;
     wf::wl_timer<false> alt_hold;
     bool capture_chord = false;
     bool alt_bypassed = false;
@@ -57,10 +65,6 @@
         int64_t name_pid = 0;
         std::shared_ptr<scottland::windowing::hint_node> hint;
         wf::output_t *hint_output = nullptr;
-        std::shared_ptr<scottland::windowing::fullscreen_hint_node> fullscreen_tint;
-        std::shared_ptr<scottland::windowing::hint_outline_node> outline; // WK37
-        wf::output_t *outline_output = nullptr;
-        double visible_fraction = 1; // of its on-screen area at the settled avoidance layout
         std::shared_ptr<wf::scene::view_2d_transformer_t> offset;
         bool offset_attached = false;
         scottland::windowing::point target;
@@ -78,6 +82,7 @@
         std::chrono::steady_clock::time_point settle_deadline{};
     };
     std::map<uint64_t, hint_visual> hint_visuals; // by represented application id
+    std::map<wf::output_t*, std::shared_ptr<scottland::windowing::window_tint_layer_node>> window_tint_layers;
     scottland::window_names::consumer_t *window_name_consumer = nullptr;
     wl_event_source *window_name_event = nullptr;
     wf::wl_timer<false> window_name_join_tick;
@@ -117,11 +122,6 @@
     size_t avoidance_test_slice_units = 0;
     // Test sessions only: a window whose avoidance offset never steps toward its target.
     uint64_t test_frozen_offset = 0;
-    // WK37 occlusion pass, resumable per output like the solve it follows: the next window (in
-    // front-to-back order) still to measure; absent means start over, SIZE_MAX means done.
-    std::map<std::string, size_t> occlusion_next_by_output;
-    double occlusion_pass_ms = 0, occlusion_pass_max_ms = 0;
-    uint64_t occlusion_deferrals = 0;
     int hint_palette_watch_fd = -1;
     wl_event_source *hint_palette_watch = nullptr;
     std::string hint_palette_watch_name;
@@ -220,6 +220,7 @@
             if (changed)
             {
                 self->palette_read = {};
+                self->update_note_visuals();
                 if (self->window_keys.active || self->window_avoidance_always ||
                     self->hint_avoidance_always)
                     self->refresh_layout_avoidance();
@@ -340,10 +341,96 @@
     {
         return std::clamp(double(window_mode_tint), 0.0, 100.0) / 100;
     }
-    void remove_hint_outline(hint_visual& visual)
+    void clear_window_tint_layers()
     {
-        if (visual.outline) wf::scene::remove_child(visual.outline);
-        visual.outline.reset(); visual.outline_output = nullptr;
+        for (auto& [output, layer] : window_tint_layers)
+            if (layer) wf::scene::remove_child(layer);
+        window_tint_layers.clear();
+    }
+    void update_window_tint_layers(const std::map<wf::output_t*, std::vector<uint64_t>>& by_output)
+    {
+        if (!window_keys.active || window_mode_tint_strength() <= 0)
+        {
+            clear_window_tint_layers();
+            return;
+        }
+        for (const auto& [output, ids] : by_output)
+        {
+            if (!output || ids.empty()) continue;
+            auto found = window_tint_layers.find(output);
+            if (found == window_tint_layers.end())
+            {
+                auto layer = std::make_shared<scottland::windowing::window_tint_layer_node>();
+                wf::scene::add_back(output->node_for_layer(wf::scene::layer::OVERLAY), layer);
+                found = window_tint_layers.emplace(output, std::move(layer)).first;
+            }
+            auto layer = found->second;
+            auto output_geometry = output->get_relative_geometry();
+            wf::geometry_t bounds{0, 0, output_geometry.width, output_geometry.height};
+            auto provider = [this, output, ids, bounds] ()
+            {
+                std::vector<std::pair<size_t, scottland::windowing::window_tint_shape>> ranked;
+                if (!window_keys.active || window_mode_tint_strength() <= 0) return
+                    std::vector<scottland::windowing::window_tint_shape>{};
+                std::map<uint64_t, size_t> stacking;
+                auto live_views = output->wset()->get_views(wf::WSET_MAPPED_ONLY |
+                    wf::WSET_EXCLUDE_MINIMIZED | wf::WSET_SORT_STACKING);
+                for (size_t order = 0; order < live_views.size(); ++order)
+                {
+                    auto candidate = live_views[order];
+                    if (!candidate->get_root_node()->is_enabled()) continue;
+                    for (auto id : ids) if (represented_view(id) == candidate)
+                        stacking[id] = order;
+                }
+                for (auto id : ids)
+                {
+                    auto rank = stacking.find(id);
+                    auto view = represented_view(id);
+                    auto state = model.windows.find(id);
+                    if (rank == stacking.end() || !view || !view->is_mapped() ||
+                        view->get_output() != output || state == model.windows.end() || !state->second.placement ||
+                        !view->get_root_node()->is_enabled()) continue;
+                    // Filtered windows and widgets are fully transparent even if
+                    // they retain a user opacity override. Do not leave their
+                    // above-window tint shape visible over the desktop.
+                    if (window_keys.active && !matches_window_filter(view)) continue;
+                    auto frame = frame_of(view, false);
+                    scottland::rectf_t drawn;
+                    double radius = 0;
+                    if (frame)
+                    {
+                        drawn = scene_rectangle(view, output);
+                        radius = frame->screen_radius();
+                    } else if (view->pending_fullscreen())
+                    {
+                        drawn = {0, 0, double(bounds.width), double(bounds.height)};
+                    } else continue; // minimized, replaced by a widget, or no longer drawn
+                    if (drawn.width() <= 0 || drawn.height() <= 0) continue;
+                    auto color = color_for_hint(state->second.placement->hint_slot);
+                    ranked.push_back({rank->second, {drawn.x1, drawn.y1, drawn.width(), drawn.height(),
+                        radius, color}});
+                }
+                // Wayfire supplies front-to-back order. Translucent composition must paint the
+                // rear extents first so the front tint wins at high strength.
+                std::stable_sort(ranked.begin(), ranked.end(), [] (const auto& a, const auto& b) {
+                    return a.first > b.first;
+                });
+                std::vector<scottland::windowing::window_tint_shape> shapes;
+                shapes.reserve(ranked.size());
+                for (auto& [rank, shape] : ranked) shapes.push_back(shape);
+                return shapes;
+            };
+            layer->update(bounds, window_mode_tint_strength(), std::move(provider));
+        }
+        for (auto it = window_tint_layers.begin(); it != window_tint_layers.end();)
+        {
+            const bool present = by_output.count(it->first) && !by_output.at(it->first).empty();
+            if (!present)
+            {
+                if (it->second) wf::scene::remove_child(it->second);
+                it = window_tint_layers.erase(it);
+            } else ++it;
+        }
     }
     void clear_hint_dye(wf::view_interface_t *view)
     {
@@ -992,6 +1079,97 @@
         if (!hint_flash_tick.is_connected())
             hint_flash_tick.set_timeout(16, [=] () { return step_hint_flashes(); });
     }
+    // WK39: the hold ring, for the one hold in progress. A hint hold draws it around that hint's
+    // badge; every pointer or touchpad hold draws it at the pointer, where the hand and the eyes
+    // are (the window's badge may be far away, covered, or not shown outside Window mode), in the
+    // target's hint color while hints show, else the accent. It fills from the press's own time,
+    // vanishes at once on a cancel and stays complete for a moment when the hold fires.
+    struct hold_ring_t
+    {
+        std::shared_ptr<scottland::windowing::hold_ring_node> node;
+        wf::output_t *output = nullptr;
+        std::chrono::steady_clock::time_point started;  // the press, on the steady clock
+        double delay = 500;
+        uint64_t hint = 0;     // ring around this window's hint badge (a hint hold)
+        uint64_t target = 0;   // the window a pointer hold acts on (for its color)
+        std::optional<std::chrono::steady_clock::time_point> fired;
+        bool placed = false;  // false: re-add in front (a drag just put its window there)
+    };
+    std::optional<hold_ring_t> hold_ring;
+    wf::wl_timer<true> hold_ring_tick;
+    void start_hold_ring(uint64_t hint, uint64_t target, double elapsed_ms, double delay_ms)
+    {
+        remove_hold_ring();
+        hold_ring_t ring;
+        ring.started = std::chrono::steady_clock::now() -
+            std::chrono::microseconds(int64_t(std::clamp(elapsed_ms, 0.0, delay_ms) * 1000));
+        ring.delay = delay_ms; ring.hint = hint; ring.target = target;
+        hold_ring = std::move(ring);
+        step_hold_ring();
+        if (!hold_ring_tick.is_connected()) hold_ring_tick.set_timeout(16, [=] () { return step_hold_ring(); });
+    }
+    void remove_hold_ring()
+    {
+        if (hold_ring && hold_ring->node) wf::scene::remove_child(hold_ring->node);
+        hold_ring.reset();
+        hold_ring_tick.disconnect();
+    }
+    // A cancel removes it at once; only the ring of the given kind (hint or pointer) is affected.
+    void cancel_hold_ring(bool hint_ring)
+    {
+        if (hold_ring && !hold_ring->fired && (hold_ring->hint != 0) == hint_ring) remove_hold_ring();
+    }
+    void complete_hold_ring()
+    {
+        if (!hold_ring || hold_ring->fired) return;
+        hold_ring->fired = std::chrono::steady_clock::now();
+        step_hold_ring();
+    }
+    bool step_hold_ring()
+    {
+        using namespace std::chrono;
+        if (!hold_ring) return false;
+        auto& ring = *hold_ring;
+        auto now = steady_clock::now();
+        // A hint hold that ended without firing (a release, another key, Alt) loses its ring
+        // even if no input path removed it.
+        if (ring.hint && !ring.fired && !window_keys.hold_waiting()) { remove_hold_ring(); return false; }
+        if (ring.fired && duration<double, std::milli>(now - *ring.fired).count() >=
+            scottland::windowing::hold_ring_linger) { remove_hold_ring(); return false; }
+        double progress = ring.fired ? 1.0 : scottland::windowing::hold_ring_progress(
+            duration<double, std::milli>(now - ring.started).count(), ring.delay, hints_reduced_motion);
+        wf::output_t *output = nullptr;  // null: in front of the whole scene, in layout coordinates
+        double cx = 0, cy = 0, radius = scottland::windowing::hold_ring_pointer;
+        auto color = scottland::windowing::hint_rgb{scottland::palette.accent.r, scottland::palette.accent.g,
+            scottland::palette.accent.b};
+        auto badge = ring.hint ? hint_visuals.find(ring.hint) : hint_visuals.end();
+        if (badge != hint_visuals.end() && badge->second.hint && badge->second.hint_output)
+        {
+            auto c = badge->second.hint->circle;
+            output = badge->second.hint_output;
+            cx = c.x + c.width / 2.0; cy = c.y + c.height / 2.0;
+            radius = c.width / 2.0 + scottland::windowing::hold_ring_gap;
+            color = color_for_hint(ensure_window_memory(ring.hint).hint_slot);
+        } else
+        {
+            // A dragged window is re-added in front of the whole scene (the live drag), so the
+            // pointer's ring goes there too, after it, in layout coordinates.
+            auto cursor = wf::get_core().get_cursor_position();
+            cx = cursor.x; cy = cursor.y;
+            if (window_keys.active && ring.target && model.windows.count(ring.target))
+                color = color_for_hint(ensure_window_memory(ring.target).hint_slot);
+        }
+        if (ring.node && (ring.output != output || !ring.placed)) { wf::scene::remove_child(ring.node); ring.node.reset(); }
+        if (!ring.node)
+        {
+            ring.node = std::make_shared<scottland::windowing::hold_ring_node>();
+            if (output) wf::scene::add_front(output->node_for_layer(wf::scene::layer::OVERLAY), ring.node);
+            else wf::scene::add_front(wf::get_core().scene(), ring.node);
+            ring.output = output; ring.placed = true;
+        }
+        ring.node->update(cx, cy, radius, scottland::windowing::hold_ring_width, color, progress);
+        return true;
+    }
     std::vector<scottland::windowing::rectangle> placement_obstacles(wf::output_t *output, uint64_t excluded)
     {
         std::vector<scottland::windowing::rectangle> rectangles;
@@ -1250,13 +1428,21 @@
     static constexpr double PAIR_GAP = scottland::HALO; // a halo-sized gap (P7)
     wf::wl_timer<false> deferred_pair;
     wf::wl_idle_call deferred_pair_ready;
-    void pair_windows(uint64_t held_id, uint64_t partner_id, int attempts = 0)
+    // on_held_screen: the pair forms on the held window's screen and the focused one joins it there
+    // (a pointer or touchpad hold, 2026-10-05: "if you hold down on an unfocused window in
+    // another screen the focused window moves to that screen"); otherwise on the focused window's
+    // (the hint hold: "the window with the hint you're manipulating can move to the screen where
+    // the windows you choose to pair with exists").
+    void pair_windows(uint64_t held_id, uint64_t partner_id, bool on_held_screen = false, int attempts = 0)
     {
         auto held = wf::toplevel_cast(view_by_id(held_id));
         auto partner = wf::toplevel_cast(view_by_id(partner_id));
-        if (!held || !partner || held == partner || deferred_pair.is_connected()) return;
+        auto declined = [&] (const char *why) { LOGI("scottland: pairing ", held_id, " with ", partner_id, " declined: ", why); };
+        if (!held || !partner || held == partner) return declined("not two windows");
+        if (deferred_pair.is_connected()) return declined("another pair is waiting for full screen to end");
         auto held_shown = represented_view(held_id), partner_shown = represented_view(partner_id);
-        if (!held_shown || !partner_shown || !held_shown->get_output() || !partner_shown->get_output()) return;
+        if (!held_shown || !partner_shown || !held_shown->get_output() || !partner_shown->get_output())
+            return declined("a window is not shown");
         // Full screen ends first, as for an explicit cycle (WK12); the pair uses restored sizes.
         bool waiting = false;
         for (auto window : {held, partner})
@@ -1268,11 +1454,40 @@
         if (waiting)
         {
             if (attempts < 10) deferred_pair.set_timeout(100, [=] () {
-                deferred_pair_ready.run_once([=] () { pair_windows(held_id, partner_id, attempts + 1); }); });
+                deferred_pair_ready.run_once([=] () { pair_windows(held_id, partner_id, on_held_screen, attempts + 1); }); });
+            else declined("full screen did not end within a second");
             return;
         }
-        // The pair forms on the focused window's screen; the held one joins it there.
-        auto output = partner_shown->get_output();
+        auto plan = plan_pair(held_id, partner_id, on_held_screen);
+        if (!plan) return declined("no pair layout");
+        auto [left, right, fit, output] = *plan;
+        LOGI("scottland: pairing ", held_id, " with ", partner_id, " at ", fit.scale * 100,
+            "%, gap ", fit.gap, ", margin ", fit.margin);
+        place_paired(left, fit.left, fit.scale, output);
+        place_paired(right, fit.right, fit.scale, output);
+        // Both in front of the other center windows, which stay put and peek out (avoidance);
+        // the held window was selected and focused by its press (WK6) and stays so.
+        wf::view_bring_to_front(partner);
+        wf::get_core().default_wm->focus_raise_view(held);
+        declutter_signature.clear();
+        refresh_layout_avoidance();
+    }
+    // Where a pair goes, without moving anything (the pair, and a hold's offer preview of it).
+    struct pair_plan_t
+    {
+        wayfire_toplevel_view left, right;
+        scottland::windowing::pair_layout fit;
+        wf::output_t *output = nullptr;
+    };
+    std::optional<pair_plan_t> plan_pair(uint64_t held_id, uint64_t partner_id, bool on_held_screen = false)
+    {
+        auto held = wf::toplevel_cast(view_by_id(held_id));
+        auto partner = wf::toplevel_cast(view_by_id(partner_id));
+        if (!held || !partner || held == partner) return std::nullopt;
+        auto held_shown = represented_view(held_id), partner_shown = represented_view(partner_id);
+        if (!held_shown || !partner_shown || !held_shown->get_output() || !partner_shown->get_output()) return std::nullopt;
+        // The pair forms on one window's screen; the other joins it there (see pair_windows).
+        auto output = (on_held_screen ? held_shown : partner_shown)->get_output();
         // Keep the current left/right order across the whole layout (P1).
         auto global_x = [] (wayfire_toplevel_view view) {
             auto g = view->get_geometry();
@@ -1285,16 +1500,7 @@
         auto fit = scottland::windowing::fit_pair({double(lg.width), double(lg.height)},
             {double(rg.width), double(rg.height)},
             {double(a.x), double(a.y), double(a.width), double(a.height)}, PAIR_GAP, SCREEN_PADDING);
-        LOGI("scottland: pairing ", held_id, " with ", partner_id, " at ", fit.scale * 100,
-            "%, gap ", fit.gap, ", margin ", fit.margin);
-        place_paired(left, fit.left, fit.scale, output);
-        place_paired(right, fit.right, fit.scale, output);
-        // Both in front of the other center windows, which stay put and peek out (avoidance);
-        // the held window was selected and focused by its press (WK6) and stays so.
-        wf::view_bring_to_front(partner);
-        wf::get_core().default_wm->focus_raise_view(held);
-        declutter_signature.clear();
-        refresh_layout_avoidance();
+        return pair_plan_t{left, right, fit, output};
     }
     void place_paired(wayfire_toplevel_view window, scottland::windowing::point at, double scale,
         wf::output_t *output)
@@ -1322,14 +1528,17 @@
         if (auto link = link_of_window(window))
         {
             // A widget joins as its app window, opened from the rail into its place (tenet 3).
-            restore_window(*link, wf::pointf_t{at.x, at.y}, true);
+            restore_window(*link, wf::pointf_t{at.x, at.y}, !restore_without_grow);  // an offer already showed it
             if (window->get_output() != output) place();
             remember_pair();
             return;
         }
+        // From where it is drawn, including a hold offer's preview of this very result (WK39).
         auto drawn = hint_rectangle(shown ? shown : window);
         wf::pointf_t from{(drawn.x1 + drawn.x2) / 2, (drawn.y1 + drawn.y2) / 2};
         double from_scale = displayed_scale(window);
+        if (auto frame = frame_of(window, false)) from_scale *= frame->drag_layout_scale;
+        set_drag_layout_offset(window, 0, 0, 1);
         if (window->get_output() != output)
         {
             auto was = window->get_output()->get_layout_geometry(), now = output->get_layout_geometry();
@@ -1351,7 +1560,9 @@
     void arm_hint_hold()
     {
         hint_hold.set_timeout(std::max(1u, window_keys.hold_remaining(now_msec())), [=] () {
-            if (!window_keys.hold_due(now_msec()) && window_keys.hold_waiting())
+            auto now = now_msec();
+            if (window_keys.hold_waiting() && window_keys.hold_remaining(now) == 0) complete_hold_ring();
+            if (!window_keys.hold_due(now) && window_keys.hold_waiting())
                 hint_hold_retry.run_once([=] () { if (window_keys.hold_waiting()) arm_hint_hold(); });
         });
     }
@@ -1413,8 +1624,7 @@
                     if (visual.offset_attached)
                         old->get_transformed_node()->rem_transformer("scottland-hint-offset"); }
                 if (visual.hint) visual.hint->relocate();
-                if (visual.fullscreen_tint) wf::scene::remove_child(visual.fullscreen_tint);
-                visual.fullscreen_tint.reset(); visual.view = view->weak_from_this();
+                visual.view = view->weak_from_this();
                 visual.offset = std::make_shared<scottland::view_2d_t>(view);
                 visual.offset_attached = false;
                 visual.name_object_generation = window_name_consumer ?
@@ -1444,6 +1654,7 @@
             output_signature[view->get_output()->to_string()] += entry.str();
             by_output[view->get_output()].push_back(e.id);
         }
+        update_window_tint_layers(by_output);
         auto focused = drag->view ? drag->view : wf::toplevel_cast(wf::get_core().seat->get_active_view());
         // Opening order owns letters; scene order alone owns occlusion (including dialogs
         // and fullscreen). Include it in the solve key so an explicit raise refreshes visibility.
@@ -1533,9 +1744,8 @@
         if (signature_changed)
         {
             // A pass in progress finishes on its snapshot; the newest layout gets the next one
-            // (WK13: rear windows lag a moving front window by at most one pass). The WK37
-            // occlusion measurement restarts. Only outputs whose own layout changed are stale,
-            // unless the key was cleared to force a full solve.
+            // (WK13: rear windows lag a moving front window by at most one pass). Only outputs
+            // whose own layout changed are stale, unless the key was cleared to force a full solve.
             const bool forced = declutter_signature.empty();
             for (auto& [name, state] : peek_by_output)
             {
@@ -1543,9 +1753,7 @@
                 if (!forced && key != output_signature.end() && declutter_output_signatures[name] == key->second)
                     continue;
                 state.newer = true;
-                occlusion_next_by_output.erase(name);
             }
-            if (forced) occlusion_next_by_output.clear();
         }
         if (solve_requested && (!avoidance_active || force_solve || !within_tick_budget))
         {
@@ -1560,12 +1768,10 @@
                 // Offsets remain attached until the animation reaches this target.
                 exposure_solve_pending = false;
                 peek_by_output.clear();
-                occlusion_next_by_output.clear();
                 for (auto& [id, visual] : hint_visuals)
                 {
                     visual.target = {};
                     visual.label_offset = {};
-                    visual.visible_fraction = 1;
                     visual.clearance = 0;
                     visual.edge_label = false;
                     visual.outcome = scottland::windowing::peek_outcome::pending;
@@ -1604,7 +1810,6 @@
                     }
 
                     using rectangle = scottland::windowing::rectangle;
-                    rectangle bounds{0, 0, double(screen.width), double(screen.height)};
                     auto area = output->workarea->get_workarea();
                     const double text = hints_palette.text_scale;
                     // WK13: the peek test's rectangle must lie where a window can be seen: the
@@ -1673,7 +1878,6 @@
                         state.order = order.str(); state.ids = window_ids; state.newer = false;
                         state.placement_keys.clear();
                         for (auto id : ids) state.placement_keys[id] = placement_keys[id];
-                        occlusion_next_by_output.erase(output->to_string());
                         ++avoidance_pass_count;
                     }
                     auto& pass = *state.pass;
@@ -1725,43 +1929,6 @@
                             visual.label_offset = {}; visual.label_size = hint_size(view);
                             visual.edge_label = false; visual.clearance = 0;
                         }
-                    }
-                    // WK37 occlusion, front to back, from the frames and targets this solve
-                    // settled. Only in Window mode (outlines draw nowhere else), only once the
-                    // output's pass is complete, and within the same deadline as the solve (P8):
-                    // an unfinished pass resumes on the next tick; a layout change restarts it.
-                    if (!window_keys.active)
-                    {
-                        for (auto id : ordered) hint_visuals[id].visible_fraction = 1;
-                    } else if (output_complete)
-                    {
-                        auto pass_started = std::chrono::steady_clock::now();
-                        auto& next = occlusion_next_by_output[output->to_string()];
-                        std::vector<rectangle> in_front;
-                        for (size_t i = 0; i < ordered.size() && next != SIZE_MAX; ++i)
-                        {
-                            auto view = represented_view(ordered[i]);
-                            auto& visual = hint_visuals[ordered[i]];
-                            auto r = hint_rectangle(view, true);
-                            rectangle drawn{r.x1 + visual.target.x, r.y1 + visual.target.y,
-                                r.width(), r.height()};
-                            if (i >= next)
-                            {
-                                if (std::chrono::steady_clock::now() >= exposure_deadline)
-                                {
-                                    next = i; exposure_solve_pending = true; ++occlusion_deferrals;
-                                    break;
-                                }
-                                visual.visible_fraction = link_of_widget(view) ? 1 :
-                                    scottland::windowing::visible_fraction(drawn, bounds, in_front);
-                            }
-                            in_front.push_back(drawn);
-                            if (i + 1 == ordered.size()) next = SIZE_MAX;
-                        }
-                        if (ordered.empty()) next = SIZE_MAX;
-                        occlusion_pass_ms = std::chrono::duration<double, std::milli>(
-                            std::chrono::steady_clock::now() - pass_started).count();
-                        occlusion_pass_max_ms = std::max(occlusion_pass_max_ms, occlusion_pass_ms);
                     }
                 }
                 // Drop passes of outputs that no longer have windows.
@@ -1840,8 +2007,6 @@
                     if (visual.offset_attached)
                         view->get_transformed_node()->rem_transformer("scottland-hint-offset"); }
                 if (visual.hint) wf::scene::remove_child(visual.hint);
-                if (visual.fullscreen_tint) wf::scene::remove_child(visual.fullscreen_tint);
-                remove_hint_outline(visual);
                 it = hint_visuals.erase(it); continue;
             }
             auto offset = visual.offset;
@@ -1929,57 +2094,17 @@
                 }
                 auto anchor = hint_anchor(view);
                 unsigned slot = ensure_window_memory(it->first).hint_slot;
-                auto text = upper(window_keys.label(slot));
+                unsigned label_slot = slot;
+                if (window_keys.active)
+                {
+                    auto assigned = std::find_if(window_keys.entries.begin(), window_keys.entries.end(),
+                        [&] (const auto& entry) { return entry.id == it->first; });
+                    if (assigned != window_keys.entries.end()) label_slot = assigned->slot;
+                }
+                auto text = upper(window_keys.label(label_slot));
                 auto color = color_for_hint(slot);
                 if (auto frame = frame_of(view, false))
-                {
                     frame->set_hint_dye(glm::vec3{color.r, color.g, color.b});
-                    if (visual.fullscreen_tint) wf::scene::remove_child(visual.fullscreen_tint);
-                    visual.fullscreen_tint.reset();
-                } else if (view->pending_fullscreen())
-                {
-                    if (!visual.fullscreen_tint)
-                    {
-                        visual.fullscreen_tint = std::make_shared<scottland::windowing::fullscreen_hint_node>();
-                        wf::scene::add_front(visual.offset, visual.fullscreen_tint);
-                    }
-                    visual.fullscreen_tint->update(view->get_geometry(), color, window_mode_tint_strength());
-                }
-                // WK37: a mostly occluded window shows its whole outline, above all windows.
-                if (!widget && !view->pending_fullscreen() &&
-                    visual.visible_fraction < scottland::windowing::hint_outline_visible_fraction)
-                {
-                    auto output = view->get_output();
-                    if (visual.outline && visual.outline_output != output) remove_hint_outline(visual);
-                    // WK41: an outline appears only from its settled layout's finished measurement.
-                    auto measured = occlusion_next_by_output.find(output->to_string());
-                    const bool outline_ready = badge_ready && placement_ready && measured != occlusion_next_by_output.end() &&
-                        measured->second == SIZE_MAX;
-                    awaiting_settle |= !visual.outline && !outline_ready;
-                    if (!visual.outline && outline_ready)
-                    {
-                        // Like the hint circles, at the front of the overlay layer: above every
-                        // window and every surface already shown there, so nothing occludes it.
-                        // The circles and flashes on this output are re-raised to stay on top.
-                        auto overlay = output->node_for_layer(wf::scene::layer::OVERLAY);
-                        visual.outline = std::make_shared<scottland::windowing::hint_outline_node>();
-                        visual.outline_output = output;
-                        wf::scene::add_front(overlay, visual.outline);
-                        for (auto& [other_id, other] : hint_visuals)
-                            if (other.hint && other.hint_output == output) wf::scene::readd_front(overlay, other.hint);
-                        for (auto& [flash_id, flash] : hint_flashes)
-                            if (flash.node && flash.output == output) wf::scene::readd_front(overlay, flash.node);
-                        hint_order_dirty = true; // WK31: put the re-added circles back in stacking order
-                    }
-                    if (visual.outline)
-                    {
-                        auto r = scene_rectangle(view, output);
-                        auto frame = frame_of(view, false);
-                        visual.outline->update(r.x1, r.y1, r.width(), r.height(),
-                            frame ? frame->screen_radius() : 0.0, color,
-                            scottland::windowing::hint_outline_width);
-                    }
-                } else remove_hint_outline(visual);
                 if (visual.hint)
                 {
                     std::string caption;
@@ -2031,7 +2156,6 @@
                 }
             } else
             {
-                remove_hint_outline(visual);
                 bool popping = visual.hint && visual.hint->animate();
                 moving |= popping;
                 if (!popping && visual.hint) { wf::scene::remove_child(visual.hint); visual.hint.reset(); }
@@ -2079,6 +2203,7 @@
         hint_step_animation = animation_moving;
         hint_step_offset = moving && !animation_moving;
         const bool widget_presentation_moving = window_keys.active && widget_transition_tick.is_connected();
+        update_note_visuals();
         return moving || bool(drag->view) || inertia_active() || deferred_solve ||
             exposure_solve_pending || widget_presentation_moving || awaiting_settle;
     }
@@ -2114,6 +2239,8 @@
     void update_window_filter()
     {
         apply_all_opacity();
+        window_keys.refresh(window_entries(true));
+        step_hints(true);
         refresh_layout_avoidance(true);
         if (window_filter.editing) show_window_filter();
         else if (filter_preview)
@@ -2127,22 +2254,22 @@
     {
         invalidate_all_window_names();
         window_keys.interrupt(); // Alt release: a focused window's waiting press acts first
+        cancel_hold_ring(true);
         arrow_repeats.clear();
         window_keys.end(); declutter_signature.clear();
         window_filter.exit();
         if (filter_preview) wf::scene::remove_child(filter_preview);
         filter_preview.reset(); filter_output = nullptr;
         apply_all_opacity();
+        clear_window_tint_layers();
         for (auto& [id, visual] : hint_visuals)
         {
             if (auto view = visual.view.lock()) clear_hint_dye(view.get());
-            if (visual.fullscreen_tint) wf::scene::remove_child(visual.fullscreen_tint);
-            visual.fullscreen_tint.reset();
-            remove_hint_outline(visual);
             if (visual.hint) visual.hint->hide(hints_reduced_motion);
         }
         apply_widget_mode();  // collapsed and hidden widgets go back (WG16), and away in full screen (WK12)
         refresh_layout_avoidance();
+        update_note_visuals();
     }
     void begin_window_keys(bool latch = false)
     {
@@ -2158,14 +2285,18 @@
         auto active = wf::get_core().seat->get_active_view();
         auto link = link_of_widget(active);
         window_keys.begin(window_entries(true), link ? link->window_id : active ? active->get_id() : 0);
+        model.hint_width = window_keys.hint_width;
+        publish_model();
         apply_all_opacity();
         apply_widget_mode();  // every widget comes back expanded while asking (WG16, WK12)
         palette_read = {}; // always read the current theme on entry
         declutter_signature.clear(); refresh_layout_avoidance(true);
+        update_note_visuals();
     }
 
     static std::optional<char> window_hint_letter(wlr_keyboard *keyboard, uint32_t code)
     {
+        if (!keyboard || !keyboard->keymap || !keyboard->xkb_state) return std::nullopt;
         const xkb_keysym_t *syms = nullptr;
         auto layout = xkb_state_key_get_layout(keyboard->xkb_state, code + 8);
         if (xkb_keymap_key_get_syms_by_level(keyboard->keymap, code + 8, layout, 0, &syms) == 1 &&
@@ -2182,6 +2313,8 @@
         bool alt = code == KEY_LEFTALT || code == KEY_RIGHTALT;
         auto keyboard = wlr_seat_get_keyboard(wf::get_core().get_current_seat());
         if (!keyboard || !keyboard->keymap) return;
+        // Wayfire emits this event before switching the seat to the keyboard that sent it.
+        auto hint_keyboard = ev->device ? wlr_keyboard_from_input_device(ev->device) : keyboard;
         if (down) held_keys.insert(code); else held_keys.erase(code);
         if (!down) arrow_repeats.erase(code);
         auto return_token = std::make_pair(ev->device, code);
@@ -2193,6 +2326,7 @@
         }
         if (!down && filter_keys.erase(code))
         {
+            if (code == KEY_SPACE) filter_opening_space = false;
             ev->mode = wf::input_event_processing_mode_t::IGNORE;
             return;
         }
@@ -2203,8 +2337,11 @@
         }
         if (!down && swallowed_keys.erase(code))
         {
-            if (auto letter = window_hint_letter(keyboard, code))
+            if (auto letter = window_hint_letter(hint_keyboard, code))
+            {
                 window_keys.release(*letter, key_event_time(ev->event));
+                if (!window_keys.hold_waiting()) cancel_hold_ring(true); // released: a tap
+            }
             ev->mode = wf::input_event_processing_mode_t::IGNORE;
             return; // finish our own pair; this is not a new compositor grab
         }
@@ -2240,7 +2377,7 @@
                 alt_pressed_time = key_event_time(ev->event);
                 uint32_t blockers = modifier_mask(keyboard->keymap, "CTRL SHIFT SUPER");
                 alt_bypassed = claimed || drag->view || held_keys.size() != 1 || (keyboard->modifiers.depressed & blockers);
-                if (!alt_bypassed)
+                if (!alt_bypassed && !window_keys.active)
                     alt_hold.set_timeout(std::max(1, int(alt_hold_delay)), [=] () { begin_window_keys(); });
             }
             if (down) alt_keys.insert(code); else alt_keys.erase(code);
@@ -2264,7 +2401,7 @@
         if (window_keys.active && window_filter.editing)
         {
             ev->mode = wf::input_event_processing_mode_t::IGNORE;
-            if (!down) return;
+            if (!down || (code == KEY_SPACE && filter_opening_space)) return;
             bool first = filter_keys.insert(code).second;
             if (!first && (code == KEY_ESC || code == KEY_ENTER || code == KEY_KPENTER)) return;
             window_keys.interrupt();
@@ -2307,6 +2444,16 @@
         if (!capture_chord)
         {
             if (down && !alt_keys.empty()) { alt_bypassed = true; alt_hold.disconnect(); }
+            if (code == KEY_SPACE && !alt_keys.empty() && !window_keys.active && !claimed &&
+                ev->mode == wf::input_event_processing_mode_t::FULL &&
+                !(keyboard->modifiers.depressed & modifier_mask(keyboard->keymap, "CTRL SHIFT SUPER")) &&
+                wf::get_core().get_current_seat()->keyboard_state.focused_surface &&
+                !wlr_seat_keyboard_has_grab(wf::get_core().get_current_seat()))
+            {
+                bool enabled = wf::get_core().bindings->handle_key(app_alt_space_probe->get_value(), 0);
+                app_alt_space_events[ev->event] = enabled;
+                if (enabled) wf::get_core().bindings->set_enabled(false);
+            }
             return;
         }
         ev->mode = wf::input_event_processing_mode_t::IGNORE;
@@ -2316,9 +2463,10 @@
         // Another key ends a hint hold; Esc also drops a focused window's waiting press (WK35).
         if (code == KEY_ESC && first) window_keys.cancel_pending();
         else if (first || arrow_key(code)) window_keys.interrupt();
+        if (!window_keys.hold_waiting()) cancel_hold_ring(true); // another key ended the hold
         if (arrow_key(code)) { press_arrow(code, keyboard, first); return; }
         if (!first) return;
-        if (code == KEY_SPACE)
+        if (code == KEY_BACKSLASH)
         {
             uint32_t blockers = modifier_mask(keyboard->keymap, "CTRL SHIFT SUPER");
             if (!(keyboard->modifiers.depressed & blockers)) gather_screens();
@@ -2331,11 +2479,15 @@
             if (alt_keys.empty()) capture_chord = false;
             alt_bypassed = true; // this canceled Alt chord must not start a new latch on release
         }
-        else if (code == KEY_ENTER || code == KEY_KPENTER)
+        else if (code == KEY_SPACE || code == KEY_ENTER || code == KEY_KPENTER)
         {
+            if (code == KEY_SPACE &&
+                (keyboard->modifiers.depressed & modifier_mask(keyboard->keymap, "CTRL SHIFT SUPER")))
+                return;
             window_filter.open();
-            // The Enter that opened the editor is still physically down. Keep its
-            // autorepeat from immediately committing the new empty query.
+            // The opening press is still down. Its repeats must neither insert
+            // a leading space nor immediately commit the new empty query.
+            if (code == KEY_SPACE) filter_opening_space = true;
             filter_keys.insert(code);
             swallowed_keys.erase(code);
             update_window_filter();
@@ -2345,15 +2497,29 @@
         else if (code == KEY_F4) window_keys.close_selected();
         else
         {
-            if (auto letter = window_hint_letter(keyboard, code))
+            if (auto letter = window_hint_letter(hint_keyboard, code))
             {
                 window_keys.double_tap_delay = std::clamp(int(window_double_tap_delay), 1, 3000);
                 window_entries(true);
                 window_keys.hold_delay = std::clamp(int(window_hold_delay), 1, 3000);
                 window_keys.letter(*letter, key_event_time(ev->event));
-                if (window_keys.hold_waiting()) arm_hint_hold();
+                if (window_keys.hold_waiting())
+                {
+                    arm_hint_hold();
+                    double delay = window_keys.hold_delay;
+                    start_hold_ring(window_keys.hold_window(), window_keys.hold_window(),
+                        delay - window_keys.hold_remaining(now_msec()), delay);
+                }
             }
         }
+    };
+    wf::signal::connection_t<wf::post_input_event_signal<wlr_keyboard_key_event>> after_app_alt_space =
+        [=] (wf::post_input_event_signal<wlr_keyboard_key_event> *ev)
+    {
+        auto found = app_alt_space_events.find(ev->event);
+        if (found == app_alt_space_events.end()) return;
+        if (found->second) wf::get_core().bindings->set_enabled(true);
+        app_alt_space_events.erase(found);
     };
     wf::ipc::method_callback hints_state = [=] (wf::json_t data) -> wf::json_t
     {
@@ -2394,15 +2560,23 @@
         reply["avoidance_solve_count"] = int64_t(exposure_solve_count);
         reply["avoidance_solve_deadline_count"] = int64_t(exposure_solve_deadline_count);
         reply["avoidance_solve_pending"] = exposure_solve_pending;
-        reply["occlusion_pass_ms"] = occlusion_pass_ms;
-        reply["occlusion_pass_max_ms"] = occlusion_pass_max_ms;
-        reply["occlusion_deferrals"] = int64_t(occlusion_deferrals);
-        reply["occlusion_pending"] = std::any_of(occlusion_next_by_output.begin(),
-            occlusion_next_by_output.end(), [] (const auto& item) { return item.second != SIZE_MAX; });
         reply["hint_step_count"] = int64_t(hint_step_count);
         reply["hint_step_animation"] = hint_step_animation;
         reply["hint_step_offset"] = hint_step_offset;
         window_entries(true);
+        reply["hold_ring"] = wf::json_t();
+        reply["hold_ring"]["visible"] = hold_ring && hold_ring->node && hold_ring->node->progress > 0;
+        if (hold_ring && hold_ring->node)
+        {
+            // Diagnostics: where the ring is drawn (output-local) and how full; tests judge pixels.
+            auto& n = *hold_ring->node;
+            reply["hold_ring"]["x"] = n.cx; reply["hold_ring"]["y"] = n.cy;
+            reply["hold_ring"]["radius"] = n.radius; reply["hold_ring"]["line"] = n.line;
+            reply["hold_ring"]["progress"] = n.progress; reply["hold_ring"]["fired"] = bool(hold_ring->fired);
+            reply["hold_ring"]["output"] = hold_ring->output ? hold_ring->output->to_string() : ""; // "": layout coordinates
+            reply["hold_ring"]["color"] = wf::json_t::array();
+            for (double c : {n.color.r, n.color.g, n.color.b}) reply["hold_ring"]["color"].append(c);
+        }
         reply["selected"] = int64_t(window_keys.selected); reply["hints"] = wf::json_t::array();
         for (auto e : window_keys.entries)
         {
@@ -2471,16 +2645,6 @@
                     avoidance_order = at - state.ids.begin();
             item["avoidance_order"] = avoidance_order;
             item["edge_label"] = hint_visuals.count(e.id) && hint_visuals[e.id].edge_label;
-            item["visible_fraction"] = hint_visuals.count(e.id) ? hint_visuals[e.id].visible_fraction : 1.0;
-            item["outline"] = hint_visuals.count(e.id) && hint_visuals[e.id].outline;
-            item["outline_frame"] = wf::json_t();
-            if (hint_visuals.count(e.id) && hint_visuals[e.id].outline)
-            {
-                auto& o = *hint_visuals[e.id].outline;
-                item["outline_frame"]["x"] = o.x; item["outline_frame"]["y"] = o.y;
-                item["outline_frame"]["width"] = o.width; item["outline_frame"]["height"] = o.height;
-                item["outline_frame"]["radius"] = o.radius;
-            }
             item["flash"] = hint_flashes.count(e.id) && hint_flashes[e.id].node ?
                 hint_flashes[e.id].node->alpha : 0.0;
             item["memories"] = memory_spots(ensure_window_memory(e.id));
@@ -2545,9 +2709,14 @@
         };
         window_keys.pair = [=] (uint64_t held, uint64_t partner) {
             keyboard_selection = true; pair_windows(held, partner); };
-        window_keys.solo = [=] (uint64_t id) { solo_window(id); };
+        window_keys.solo = [=] (uint64_t id) { solo_window(id, true); };
+        window_keys.gather = [=] () { gather_screens(); };
+        window_keys.hold_declined = [=] (uint64_t id, const char *why) {
+            LOGI("scottland: hint hold on ", id, " declined: ", why); };
         window_keys.close = [=] (uint64_t id) { auto view = wf::toplevel_cast(view_by_id(id));
             if (auto link = link_of_window(view)) close_linked(*link); else if (view) view->close(); };
+        wf::get_core().bindings->add_key(app_alt_space_probe, &app_alt_space_probe_callback);
+        wf::get_core().connect(&after_app_alt_space);
         wf::get_core().connect(&on_window_key);
         ipc_repo->register_method("scottland/hints", hints_state);
         ipc_repo->register_method("scottland/center-switcher", center_switcher_state);
@@ -2571,17 +2740,23 @@
                 if (module_pin) dlclose(module_pin);
             }
         }
-        on_window_key.disconnect(); alt_hold.disconnect(); hints_tick.disconnect(); deferred_cycle.disconnect();
+        on_window_key.disconnect(); after_app_alt_space.disconnect();
+        for (auto& [event, enabled] : app_alt_space_events)
+            if (enabled) wf::get_core().bindings->set_enabled(true);
+        app_alt_space_events.clear();
+        wf::get_core().bindings->rem_binding(&app_alt_space_probe_callback);
+        alt_hold.disconnect(); hints_tick.disconnect(); deferred_cycle.disconnect();
         hint_hold.disconnect(); hint_hold_retry.disconnect(); deferred_pair.disconnect(); deferred_pair_ready.disconnect();
         hint_registration.disconnect(); deferred_ready.disconnect();
         stop_keyboard_motion();
-        end_center_switcher(false); hint_flash_tick.disconnect();
+        end_center_switcher(false); hint_flash_tick.disconnect(); remove_hold_ring();
         for (auto& [id, flash] : hint_flashes) if (flash.node) wf::scene::remove_child(flash.node);
         hint_flashes.clear();
         window_keys.end();
         window_filter.exit();
         if (filter_preview) wf::scene::remove_child(filter_preview);
         filter_preview.reset(); filter_output = nullptr;
+        clear_window_tint_layers();
         apply_all_opacity();
         clear_window_filter_fullscreen_visuals();
         ipc_repo->unregister_method("scottland/hints");
@@ -2589,8 +2764,6 @@
         for (auto& [id, visual] : hint_visuals)
         {
             if (visual.hint) wf::scene::remove_child(visual.hint);
-            if (visual.fullscreen_tint) wf::scene::remove_child(visual.fullscreen_tint);
-            remove_hint_outline(visual);
             if (auto view = visual.view.lock()) { clear_hint_dye(view.get());
                 if (visual.offset_attached)
                     view->get_transformed_node()->rem_transformer("scottland-hint-offset"); }

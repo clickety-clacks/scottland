@@ -1,0 +1,11 @@
+#!/bin/sh
+# A package upgrade can leave an older, locally edited widget build active.
+hooks=${SCOTTLAND_HOOKS:-/usr/lib/scottland}
+widget=scottland-widget
+if [ -x "$hooks/libexec/scottland-widget" ]; then
+    widget="$hooks/libexec/scottland-widget"
+fi
+if "$widget" select-list --help >/dev/null 2>&1; then
+    exec "$widget" select-list "$@"
+fi
+exec "$hooks/tools/base/scottland-widget" select-list "$@"

@@ -8,6 +8,7 @@
 #include <wayfire/plugins/wm-actions-signals.hpp>
 #include <wayfire/toplevel-view.hpp>
 #include <wayfire/view-transform.hpp>
+#include <wayfire/unstable/wlr-surface-node.hpp>
 #include <wayfire/signal-definitions.hpp>
 #include <wayfire/option-wrapper.hpp>
 #include <wayfire/config/compound-option.hpp>
@@ -77,6 +78,8 @@ extern "C" {
 #include "inertia.hpp"
 #include <chrono>
 #include "hint-overlay.hpp"
+#include "note-overlay.hpp"
+#include "window-notes.hpp"
 #include "window-name-consumer.hpp"
 #include <wayfire/scene-operations.hpp>
 #include "key-layers.hpp"
@@ -84,6 +87,7 @@ extern "C" {
 #include "shortcuts.hpp"
 #include "attention-color.hpp"
 #include "state-dye.hpp"
+#include "input-disabled-record.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -91,10 +95,13 @@ extern "C" {
 #include <ctime>
 #include <deque>
 #include <map>
+#include <limits>
 #include <set>
 #include <regex>
 #include <optional>
 #include <tuple>
+#include <limits>
+#include <climits>
 #include <signal.h>
 #include <unistd.h>
 #include <sys/socket.h>
@@ -138,11 +145,103 @@ struct custom_event_signal_t
 
 namespace
 {
+bool valid_input_device_name(const std::string& name)
+{
+    return scottland::input::valid_device_name(name);
+}
+
+std::string input_device_kind(wlr_input_device *device)
+{
+    if (!device) return "";
+    switch (device->type)
+    {
+      case WLR_INPUT_DEVICE_POINTER: return "pointer";
+      case WLR_INPUT_DEVICE_TOUCH: return "touch";
+      case WLR_INPUT_DEVICE_TABLET: return "tablet";
+      default: return "";
+    }
+}
+
+bool input_device_matches_kind(const std::string& requested, wlr_input_device *device)
+{
+    return scottland::input::device_matches_kind(requested, input_device_kind(device));
+}
+
+bool set_input_device_enabled(wf::input_device_t& device, bool enabled)
+{
+    // Wayfire's bool setter can treat DISABLED_ON_EXTERNAL_MOUSE as already disabled and return
+    // without changing the mode. Set and verify the exact libinput mode so OFF stays OFF when the
+    // external mouse goes away.
+    auto handle = device.get_wlr_handle();
+    if (!handle || !wlr_input_device_is_libinput(handle)) return false;
+
+    auto libinput_device = wlr_libinput_get_device_handle(handle);
+    if (!libinput_device) return false;
+
+    const uint32_t requested_mode = enabled ? LIBINPUT_CONFIG_SEND_EVENTS_ENABLED :
+        LIBINPUT_CONFIG_SEND_EVENTS_DISABLED;
+    return scottland::input::set_send_events_mode(requested_mode,
+        [libinput_device] (uint32_t mode)
+        {
+            return libinput_device_config_send_events_set_mode(libinput_device, mode) ==
+                LIBINPUT_CONFIG_STATUS_SUCCESS;
+        },
+        [libinput_device] ()
+        {
+            return libinput_device_config_send_events_get_mode(libinput_device);
+        });
+}
+
+std::string input_disabled_record_path(const std::string& kind)
+{
+    const char *base = getenv("XDG_STATE_HOME");
+    std::string directory;
+    if (base && *base)
+    {
+        directory = base;
+    } else if (const char *home = getenv("HOME"))
+    {
+        directory = std::string(home) + "/.local/state";
+    } else
+    {
+        return "";
+    }
+    return directory + "/scottland/input-" + kind + ".disabled";
+}
+
+std::optional<std::string> input_disabled_name(const std::string& kind)
+{
+    const auto path = input_disabled_record_path(kind);
+    if (path.empty()) return std::nullopt;
+    std::ifstream file(path, std::ios::binary);
+    if (!file) return std::nullopt;
+    std::string name, trailing;
+    if (!std::getline(file, name) || std::getline(file, trailing) || file.bad() ||
+        !valid_input_device_name(name))
+    {
+        return std::nullopt;
+    }
+    return name;
+}
+
 uint32_t now_msec()
 {
     timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
+uint64_t monotonic_msec64()
+{
+    timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return uint64_t(ts.tv_sec) * 1000 + uint64_t(ts.tv_nsec / 1000000);
+}
+
+int64_t unix_msec()
+{
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
 }
 
 std::string upper(std::string text)
@@ -266,6 +365,23 @@ std::pair<std::string, std::string> split_combo(const std::string& combo)
 }
 
 enum class zone_t { center, continuous, widget };
+
+enum class opacity_override_t { none, opaque, translucent };
+
+static constexpr double TRANSPARENCY_FOCUSED_OPACITY = 0.985;
+static constexpr double TRANSPARENCY_UNFOCUSED_OPACITY = 0.96;
+
+const char *opacity_override_name(opacity_override_t mode)
+{
+    switch (mode)
+    {
+      case opacity_override_t::opaque: return "opaque";
+      case opacity_override_t::translucent: return "translucent";
+      case opacity_override_t::none: return "none";
+    }
+
+    return "none";
+}
 
 struct placement_t
 {
@@ -951,6 +1067,7 @@ class scottland_plugin_t : public wf::plugin_interface_t,
     wf::option_wrapper_t<double> goo_dye_density{"scottland/goo_dye_density"};
     // Keep parsing the historical key so existing user config still opts in.
     wf::option_wrapper_t<bool> hint_avoidance_always{"scottland/hint_avoidance_always"};
+    wf::option_wrapper_t<std::string> agentd_hub_url{"scottland/agentd_hub_url"};
     wf::option_wrapper_t<std::string> color_scheme{"scottland/color_scheme"};
     wf::option_wrapper_t<wf::color_t> accent_color{"scottland/accent_color"};
     wf::option_wrapper_t<wf::color_t> attention_color{"scottland/attention_color"};
@@ -983,7 +1100,6 @@ class scottland_plugin_t : public wf::plugin_interface_t,
         scottland::palette.unfocused_edge_tone_light = unfocused_edge_tone_light;
         scottland::palette.unfocused_edge_tone_dark = unfocused_edge_tone_dark;
         scottland::palette.unfocused_edge_strength = unfocused_edge_strength;
-        scottland::palette.hint_tint = window_mode_tint_strength();
         scottland::palette.dye_strength = std::clamp(float(goo_dye_density), 0.f, 1.5f);
         wf::color_t accent = accent_color;
         scottland::palette.accent = {accent.r, accent.g, accent.b};
@@ -1280,8 +1396,18 @@ class scottland_plugin_t : public wf::plugin_interface_t,
         if (!frame) return;
         bool focused = wf::get_core().seat->get_active_view() == view;
         double target;
+        auto state = model.windows.find(view->get_id());
+        auto opacity_mode = state == model.windows.end() ? opacity_override_t::none : state->second.opacity_override;
+        // An active Window-mode filter controls rendered visibility before the
+        // user's retained per-window override. Clearing or exiting the filter
+        // reapplies that override without losing it.
         if (excluded)
             target = 0.0;
+        else if (opacity_mode == opacity_override_t::opaque)
+            target = 1.0;
+        else if (opacity_mode == opacity_override_t::translucent)
+            target = focused ? TRANSPARENCY_FOCUSED_OPACITY : TRANSPARENCY_UNFOCUSED_OPACITY;
+        // Without a user override, preserve pairing's one-time opaque presentation.
         else if (untouched_since_pairing(view))
             target = 1.0;  // pairing shows both fully opaque, once (WK36)
         else if (window_keys.active)
@@ -1435,6 +1561,7 @@ class scottland_plugin_t : public wf::plugin_interface_t,
             }
         }
 
+        update_note_visuals();
         return !transitions.empty();
     }
 
@@ -1652,6 +1779,7 @@ class scottland_plugin_t : public wf::plugin_interface_t,
             auto link = link_of_widget(active);
             clear_attention(link ? link->window_id : active->get_id());
         }
+        update_note_visuals();
     };
     wf::signal::connection_t<wf::view_unmapped_signal> on_unmapped =
         [=] (wf::view_unmapped_signal *ev)
@@ -1675,6 +1803,9 @@ class scottland_plugin_t : public wf::plugin_interface_t,
             stop_widget_transition(toplevel);
             set_fullscreen_filter_hidden(toplevel, false);
             model.windows.erase(toplevel->get_id());
+            model.notes.erase(toplevel->get_id());
+            note_panel_layout_cache.erase(toplevel->get_id());
+            clear_note_dot(toplevel->get_id());
             render_hidden(toplevel, false);  // return our lease even if Wayfire already unmapped it
             if (auto frame = frame_of(toplevel, false))
             {
@@ -1721,6 +1852,7 @@ class scottland_plugin_t : public wf::plugin_interface_t,
         }
 
         publish_model();
+        update_note_visuals();
         refresh_layout_avoidance();
     };
     wf::wl_idle_call idle_focus;
@@ -1795,6 +1927,46 @@ class scottland_plugin_t : public wf::plugin_interface_t,
         std::optional<double> pin;
     };
 
+    struct provenance_record_t
+    {
+        std::optional<std::string> name, sender, launcher, knock;
+        int64_t launched_at = 0;
+
+        wf::json_t snapshot() const
+        {
+            wf::json_t result;
+            if (name) result["name"] = *name;
+            if (sender) result["sender"] = *sender;
+            if (launcher) result["launcher"] = *launcher;
+            result["launched_at"] = launched_at;
+            if (knock) result["knock"] = *knock;
+            return result;
+        }
+    };
+
+    struct provenance_pending_t
+    {
+        provenance_record_t record;
+        pid_t pid = 0;
+        uint64_t start_ticks = 0;
+        uint64_t accepted_monotonic_ms = 0;
+        uint64_t sequence = 0;
+        std::vector<scottland::window_notes::note_t> staged_notes;
+    };
+
+    struct process_identity_t
+    {
+        pid_t parent = 0;
+        uint64_t start_ticks = 0;
+        char state = 'X';
+    };
+
+    struct pending_activation_surface_t
+    {
+        std::vector<std::string> tokens;
+        wf::wl_listener_wrapper destroyed;
+    };
+
     struct window_state_t
     {
         std::weak_ptr<wf::view_interface_t> view;
@@ -1805,9 +1977,11 @@ class scottland_plugin_t : public wf::plugin_interface_t,
         double scale = 1.0;                           // target, never an animation sample
         bool focused = false;
         bool above = false;
+        opacity_override_t opacity_override = opacity_override_t::none;
         std::optional<double> pinned_scale;          // kept by Shift during drag or arrow motion (L31)
         std::optional<scottland::windowing::window_memory> placement;
         std::optional<paired_placement_t> paired_placement;
+        std::optional<provenance_record_t> provenance;
         std::optional<scottland::windowing::point> pending_rail; // refine on widget adoption
         std::set<std::string> attention;
     };
@@ -1844,12 +2018,17 @@ class scottland_plugin_t : public wf::plugin_interface_t,
     };
     struct rail_drag_t
     {
-        scottland::rail::solver_t solver;
+        scottland::rail::focused_solver_t solver;
         scottland::drag_presentation_t presentation;
         wf::output_t *output = nullptr;
         uint64_t dragged = 0;
         bool left = false;
         double top = 0, bottom = 0;
+        // The focused card on this rail, if it isn't the one being dragged, stays fixed,
+        // so it divides the rail into independent make-room spans.
+        bool has_focused = false;
+        uint64_t focused_id = 0;
+        double focused_lo = 0, focused_hi = 0;
         scottland::rectf_t last_item, solved_item;  // latest landing; the one the last solve cleared
         wf::pointf_t pause_anchor{0, 0};
         uint32_t pause_deadline = 0;
@@ -1869,6 +2048,8 @@ class scottland_plugin_t : public wf::plugin_interface_t,
         std::weak_ptr<wf::view_interface_t> held_above;
         drag_origin_t origin;
         bool cancelled = false;
+        bool held = false;  // ended as a hold form (WK35/WK36): no drop, no move
+        std::optional<double> start_pin;  // this drag's window's scale pin when it started (a chain's origin keeps the first)
         uint64_t widget = 0;
         drag_origin_t last_drop;
         uint32_t last_drop_at = 0;
@@ -1897,15 +2078,25 @@ class scottland_plugin_t : public wf::plugin_interface_t,
         uint64_t version = 0;
         std::string session;
         std::map<uint64_t, window_state_t> windows;
+        std::map<uint64_t, std::vector<scottland::window_notes::note_t>> notes;
+        int64_t next_note_id = 1;
         std::map<uint64_t, widget_link_t> widgets;    // keyed by the app window
         widget_mode_t widget_mode = widget_mode_t::expanded;  // the mode taps choose; survives a reload
         std::optional<widget_mode_t> widget_mode_held;        // Super+M held: momentary until released
-        unsigned hint_width = 1; // stable prefix-free labels until all represented windows close
+        unsigned hint_width = 1; // shortest prefix-free labels for the currently represented slots
         drag_session_t drag;
         std::set<wf::output_t*> goo_outputs;          // screens with an available goo surface
         std::set<uint64_t> selected;                 // reserved for future multi-select
         std::set<wf::output_t*> focused_outputs;     // a fullscreen window in front: focus (FS1)
     } model;
+    #include "window-notes-bridge.hpp"
+    // Provenance declarations live only in the plugin. Bound records are part of window_state_t;
+    // pending declarations and their xdg tokens expire together and are never written to disk.
+    std::map<std::string, provenance_pending_t> pending_provenance;
+    std::map<std::string, uint64_t> provenance_tokens_expire_at;
+    std::map<wlr_surface*, std::shared_ptr<pending_activation_surface_t>> pending_activation_surfaces;
+    uint64_t provenance_sequence = 0;
+    wf::wl_timer<false> provenance_expiration;
     std::map<uint64_t, uint64_t> widget_view_owners; // widget view id -> owning app window id
     std::map<uint64_t, uint64_t> widget_view_ids;    // owning app window id -> widget view id
     struct rail_layout_motion_t
@@ -2319,6 +2510,59 @@ class scottland_plugin_t : public wf::plugin_interface_t,
         }
     };
 
+    wf::signal::connection_t<wf::input_device_added_signal> on_input_device_added =
+        [=] (wf::input_device_added_signal *ev)
+    {
+        if (!ev || !ev->device) return;
+        auto handle = ev->device->get_wlr_handle();
+        if (!handle || !handle->name) return;
+        const auto class_name = input_device_kind(handle);
+        const std::string kind = class_name == "pointer" ? "touchpad" :
+            ((class_name == "touch" || class_name == "tablet") ? "touchscreen" : "");
+        if (kind.empty()) return;
+
+        const std::string name = handle->name;
+        if (!valid_input_device_name(name)) return;
+        auto disabled = input_disabled_name(kind);
+        if (!scottland::input::disabled_record_matches(kind, disabled, class_name, name)) return;
+
+        if (!set_input_device_enabled(*ev->device, false))
+        {
+            LOGE("scottland: could not keep newly added ", kind, " device disabled: ", name);
+        }
+    };
+
+    wf::signal::connection_t<wf::reload_config_signal> on_input_config_reloaded =
+        [=] (wf::reload_config_signal *)
+    {
+        // Wayfire updates input options in its earlier reload listener. Reapply synchronously here,
+        // so the stored off state wins before the event loop handles the next input event.
+        const std::string kind = "touchpad";
+        const auto disabled = input_disabled_name(kind);
+        auto devices = wf::get_core().get_input_devices();
+        scottland::input::apply_disabled_record(kind, disabled, devices,
+            [] (const auto& device) -> std::optional<std::string>
+            {
+                if (!device) return std::nullopt;
+                auto handle = device->get_wlr_handle();
+                if (!handle || !handle->name) return std::nullopt;
+                return std::string(handle->name);
+            },
+            [] (const auto& device)
+            {
+                return device ? input_device_kind(device->get_wlr_handle()) : std::string{};
+            },
+            [=] (auto& device)
+            {
+                if (!device || !set_input_device_enabled(*device, false))
+                {
+                    auto handle = device ? device->get_wlr_handle() : nullptr;
+                    LOGE("scottland: could not restore touchpad disabled after config reload: ",
+                        handle && handle->name ? handle->name : "(unnamed)");
+                }
+            });
+    };
+
     wf::key_callback on_minimize_key = [=] (const wf::keybinding_t& key)
     {
         auto& press = minimize_presses[key.get_key()];
@@ -2410,6 +2654,7 @@ class scottland_plugin_t : public wf::plugin_interface_t,
         model.widget_mode = mode;
         model.widget_mode_held.reset();
         apply_widget_mode(true);
+        update_note_visuals();
     }
 
     /** The mode shown now: a held Super+M's, else the chosen one (Window mode expands on top). */
@@ -2464,6 +2709,352 @@ class scottland_plugin_t : public wf::plugin_interface_t,
     // global for apps to bind.
     wlr_xdg_activation_v1 *activation = nullptr;
     wf::wl_listener_wrapper on_activate;
+    static constexpr uint64_t PROVENANCE_TTL_MS = 60000;
+
+    static std::optional<process_identity_t> read_process_identity(pid_t pid)
+    {
+        if (pid <= 1) return std::nullopt;
+        std::ifstream stat("/proc/" + std::to_string(pid) + "/stat");
+        std::string line;
+        if (!std::getline(stat, line)) return std::nullopt;
+        auto close = line.rfind(')');
+        if (close == std::string::npos) return std::nullopt;
+
+        std::istringstream fields(line.substr(close + 1));
+        char state = 'X';
+        long long parent = 0;
+        if (!(fields >> state >> parent) || parent < 0 || parent > std::numeric_limits<pid_t>::max())
+            return std::nullopt;
+        std::string ignored;
+        for (int field = 5; field <= 21; ++field)
+            if (!(fields >> ignored)) return std::nullopt;
+        uint64_t start_ticks = 0;
+        if (!(fields >> start_ticks) || state == 'Z' || state == 'X') return std::nullopt;
+        return process_identity_t{static_cast<pid_t>(parent), start_ticks, state};
+    }
+
+    static bool sender_rest_has_space_or_control(const std::string& value)
+    {
+        auto unicode_space = [] (uint32_t cp)
+        {
+            return cp == 0x0085 || cp == 0x00a0 || cp == 0x1680 ||
+                (cp >= 0x2000 && cp <= 0x200a) || cp == 0x2028 || cp == 0x2029 ||
+                cp == 0x202f || cp == 0x205f || cp == 0x3000;
+        };
+        for (size_t i = 0; i < value.size(); )
+        {
+            auto first = static_cast<unsigned char>(value[i]);
+            uint32_t cp = 0;
+            size_t width = 0;
+            if (first < 0x80)
+            {
+                cp = first;
+                width = 1;
+            } else if ((first & 0xe0) == 0xc0)
+            {
+                cp = first & 0x1f;
+                width = 2;
+            } else if ((first & 0xf0) == 0xe0)
+            {
+                cp = first & 0x0f;
+                width = 3;
+            } else if ((first & 0xf8) == 0xf0)
+            {
+                cp = first & 0x07;
+                width = 4;
+            } else
+            {
+                return true;  // invalid UTF-8 is not a sender id
+            }
+            if (i + width > value.size()) return true;
+            for (size_t j = 1; j < width; ++j)
+            {
+                auto next = static_cast<unsigned char>(value[i + j]);
+                if ((next & 0xc0) != 0x80) return true;
+                cp = (cp << 6) | (next & 0x3f);
+            }
+            if ((width == 2 && cp < 0x80) || (width == 3 && cp < 0x800) ||
+                (width == 4 && cp < 0x10000) || cp > 0x10ffff ||
+                (cp >= 0xd800 && cp <= 0xdfff)) return true;
+            if (cp <= 0x20 || (cp >= 0x7f && cp <= 0x9f) || unicode_space(cp)) return true;
+            i += width;
+        }
+        return false;
+    }
+
+    static bool valid_sender_id(const std::string& value)
+    {
+        auto colon = value.find(':');
+        if (colon == std::string::npos || colon == 0 || colon + 1 == value.size()) return false;
+        auto first = static_cast<unsigned char>(value[0]);
+        if (first < 'a' || first > 'z') return false;
+        for (size_t i = 0; i < colon; ++i)
+        {
+            auto c = static_cast<unsigned char>(value[i]);
+            if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
+                c == '+' || c == '.' || c == '-')) return false;
+        }
+        return !sender_rest_has_space_or_control(value);
+    }
+
+    void clear_pending_surface_token(const std::string& token)
+    {
+        for (auto it = pending_activation_surfaces.begin(); it != pending_activation_surfaces.end(); )
+        {
+            auto& tokens = it->second->tokens;
+            tokens.erase(std::remove(tokens.begin(), tokens.end(), token), tokens.end());
+            if (tokens.empty()) it = pending_activation_surfaces.erase(it);
+            else ++it;
+        }
+    }
+
+    void destroy_activation_token(const std::string& token)
+    {
+        if (!activation) return;
+        auto existing = wlr_xdg_activation_v1_find_token(activation, token.c_str());
+        if (existing) wlr_xdg_activation_token_v1_destroy(existing);
+    }
+
+    void arm_provenance_expiration()
+    {
+        if (provenance_tokens_expire_at.empty())
+        {
+            provenance_expiration.disconnect();
+            return;
+        }
+        auto earliest = std::min_element(provenance_tokens_expire_at.begin(), provenance_tokens_expire_at.end(),
+            [] (const auto& a, const auto& b) { return a.second < b.second; })->second;
+        auto now = monotonic_msec64();
+        auto delay = std::max<uint64_t>(1, earliest > now ? earliest - now : 1);
+        provenance_expiration.set_timeout(static_cast<int>(std::min<uint64_t>(delay, INT_MAX)), [=] ()
+        {
+            expire_provenance_tokens();
+        });
+    }
+
+    void expire_provenance_tokens()
+    {
+        auto now = monotonic_msec64();
+        for (auto it = provenance_tokens_expire_at.begin(); it != provenance_tokens_expire_at.end(); )
+        {
+            if (it->second > now) { ++it; continue; }
+            const auto token = it->first;
+            pending_provenance.erase(token);
+            clear_pending_surface_token(token);
+            it = provenance_tokens_expire_at.erase(it);
+            destroy_activation_token(token);
+        }
+        arm_provenance_expiration();
+    }
+
+    wf::json_t declare_provenance(wf::json_t data)
+    {
+        if (!data.is_object() || !data.has_member("pid") || !data["pid"].is_int64())
+            return wf::ipc::json_error("provenance declaration needs integer \"pid\"");
+        if (data.has_member("launched_at"))
+            return wf::ipc::json_error("launched_at is set by Scottland and cannot be declared");
+
+        size_t expected_fields = 1;
+        for (auto key : {"name", "sender", "launcher", "knock"})
+        {
+            if (!data.has_member(key)) continue;
+            ++expected_fields;
+            if (!data[key].is_string() || data[key].as_string().empty())
+                return wf::ipc::json_error(std::string("provenance field \"") + key + "\" must be a non-empty string");
+            if (std::string(key) == "sender" && !valid_sender_id(data[key].as_string()))
+                return wf::ipc::json_error("sender must be a sender id with a namespace and non-empty rest");
+        }
+        if (data.get_member_names().size() != expected_fields)
+            return wf::ipc::json_error("provenance declaration has an unknown field");
+
+        auto raw_pid = data["pid"].as_int64();
+        if (raw_pid <= 1 || raw_pid > std::numeric_limits<pid_t>::max())
+            return wf::ipc::json_error("pid must name a live process");
+        auto pid = static_cast<pid_t>(raw_pid);
+        auto identity = read_process_identity(pid);
+        if (!identity) return wf::ipc::json_error("pid must name a live process");
+        if (!activation)
+            return wf::ipc::json_error("xdg-activation is unavailable for provenance tokens");
+
+        provenance_record_t record;
+        if (data.has_member("name")) record.name = data["name"].as_string();
+        if (data.has_member("sender")) record.sender = data["sender"].as_string();
+        if (data.has_member("launcher")) record.launcher = data["launcher"].as_string();
+        if (data.has_member("knock")) record.knock = data["knock"].as_string();
+
+        wlr_xdg_activation_token_v1 *created = nullptr;
+        const auto prior_timeout = activation->token_timeout_msec;
+        activation->token_timeout_msec = PROVENANCE_TTL_MS;
+        created = wlr_xdg_activation_token_v1_create(activation);
+        activation->token_timeout_msec = prior_timeout;
+        if (!created)
+            return wf::ipc::json_error("could not create a provenance activation token");
+        const char *token_name = wlr_xdg_activation_token_v1_get_name(created);
+        if (!token_name || !*token_name)
+        {
+            wlr_xdg_activation_token_v1_destroy(created);
+            return wf::ipc::json_error("could not name a provenance activation token");
+        }
+        std::string token(token_name);
+        if (provenance_tokens_expire_at.count(token))
+        {
+            wlr_xdg_activation_token_v1_destroy(created);
+            return wf::ipc::json_error("wlroots returned a duplicate provenance activation token");
+        }
+
+        auto accepted = monotonic_msec64();
+        record.launched_at = unix_msec();
+        pending_provenance.emplace(token, provenance_pending_t{
+            record, pid, identity->start_ticks, accepted, ++provenance_sequence});
+        provenance_tokens_expire_at.emplace(token, accepted + PROVENANCE_TTL_MS);
+        arm_provenance_expiration();
+        auto reply = wf::ipc::json_ok();
+        reply["token"] = token;
+        reply["launched_at"] = record.launched_at;
+        return reply;
+    }
+
+    void forget_pending_activation_surface(wlr_surface *surface)
+    {
+        auto found = pending_activation_surfaces.find(surface);
+        if (found != pending_activation_surfaces.end()) pending_activation_surfaces.erase(found);
+    }
+
+    void remember_pending_activation_surface(wlr_surface *surface, const std::string& token)
+    {
+        if (!surface) return;
+        auto found = pending_activation_surfaces.find(surface);
+        if (found == pending_activation_surfaces.end())
+        {
+            auto pending_surface = std::make_shared<pending_activation_surface_t>();
+            pending_surface->destroyed.set_callback([=] (void*)
+            {
+                pending_activation_surfaces.erase(surface);
+            });
+            pending_surface->destroyed.connect(&surface->events.destroy);
+            found = pending_activation_surfaces.emplace(surface, std::move(pending_surface)).first;
+        }
+        found->second->tokens.push_back(token);
+    }
+
+    void discard_pending_provenance(const std::string& token)
+    {
+        pending_provenance.erase(token);
+        clear_pending_surface_token(token);
+        // Keep the token in the suppression set through its original expiry. It must never
+        // fall back to ordinary activation after its one provenance binding was consumed.
+        arm_provenance_expiration();
+    }
+
+    bool bind_provenance(const std::string& token, wayfire_toplevel_view view)
+    {
+        auto pending = pending_provenance.find(token);
+        if (pending == pending_provenance.end() || !view || !view->is_mapped()) return false;
+        observe_view(view);
+        auto& state = model.windows[view->get_id()];
+        if (!state.provenance)
+        {
+            state.provenance = pending->second.record;
+            auto staged_notes = std::move(pending->second.staged_notes);
+            if (!staged_notes.empty())
+            {
+                auto& notes = model.notes[view->get_id()];
+                for (auto& note : staged_notes) notes.push_back(std::move(note));
+                note_panel_layout_cache.erase(view->get_id());
+            }
+            discard_pending_provenance(token);
+            publish_model();
+            if (!staged_notes.empty()) update_note_visuals();
+            return true;
+        }
+        discard_pending_provenance(token);
+        return true;
+    }
+
+    bool bind_pending_activation_on_map(wayfire_toplevel_view view)
+    {
+        auto surface = view ? view->get_wlr_surface() : nullptr;
+        auto found = surface ? pending_activation_surfaces.find(surface) : pending_activation_surfaces.end();
+        if (found == pending_activation_surfaces.end()) return false;
+        auto tokens = found->second->tokens;
+        forget_pending_activation_surface(surface);
+        expire_provenance_tokens();
+        bool handled = false;
+        for (const auto& token : tokens)
+        {
+            auto known = provenance_tokens_expire_at.find(token);
+            if (known == provenance_tokens_expire_at.end()) continue;
+            if (pending_provenance.count(token))
+                bind_provenance(token, view);
+            handled = true;
+        }
+        arm_provenance_expiration();
+        return handled;
+    }
+
+    bool bind_pending_by_process(wayfire_toplevel_view view)
+    {
+        if (!view || !view->is_mapped() || view->parent) return false;
+        auto state = model.windows.find(view->get_id());
+        if (state == model.windows.end() || state->second.provenance) return false;
+        expire_provenance_tokens();
+
+        std::set<pid_t> visited;
+        pid_t pid = state->second.pid;
+        std::string selected;
+        while (pid > 1 && visited.insert(pid).second)
+        {
+            auto identity = read_process_identity(pid);
+            if (!identity) return false;
+            const provenance_pending_t *newest = nullptr;
+            for (const auto& [token, pending] : pending_provenance)
+            {
+                if (pending.pid == pid && pending.start_ticks == identity->start_ticks &&
+                    (!newest || pending.sequence > newest->sequence))
+                {
+                    newest = &pending;
+                    selected = token;
+                }
+            }
+            if (newest) break;  // the first match is the nearest declared ancestor
+            pid = identity->parent;
+        }
+        if (selected.empty()) return false;
+        return bind_provenance(selected, view);
+    }
+
+    bool handle_provenance_activation(wlr_surface *surface, wlr_xdg_activation_token_v1 *token,
+        wayfire_toplevel_view view)
+    {
+        if (!token) return false;
+        const char *name = wlr_xdg_activation_token_v1_get_name(token);
+        if (!name || !*name) return false;
+        const std::string token_name(name);
+        auto known = provenance_tokens_expire_at.find(token_name);
+        if (known == provenance_tokens_expire_at.end())
+        {
+            expire_provenance_tokens();
+            return false;
+        }
+        if (known->second <= monotonic_msec64())
+        {
+            expire_provenance_tokens();
+            return true;  // stale provenance tokens never regain ordinary activation effects
+        }
+        expire_provenance_tokens();
+        auto pending = pending_provenance.find(token_name);
+        if (pending == pending_provenance.end())
+        {
+            return true;  // a PV-5-bound token still has no activation side effects
+        }
+        if (view && view->is_mapped())
+        {
+            bind_provenance(token_name, view);
+            return true;
+        }
+        remember_pending_activation_surface(surface, token_name);
+        return true;
+    }
 
     void start_activation()
     {
@@ -2491,6 +3082,7 @@ class scottland_plugin_t : public wf::plugin_interface_t,
         {
             auto ev = static_cast<wlr_xdg_activation_v1_request_activate_event*>(data);
             auto view = wf::toplevel_cast(ev->surface ? wf::wl_surface_to_wayfire_view(ev->surface->resource) : nullptr);
+            if (handle_provenance_activation(ev->surface, ev->token, view)) return;
             if (view && view->is_mapped())
             {
                 handle_activation(view, ev->token);
@@ -2797,9 +3389,12 @@ class scottland_plugin_t : public wf::plugin_interface_t,
         if (auto window = wf::toplevel_cast(link.window.lock());
             window && next == widget_link_t::lifecycle_t::docked && model.windows.count(window->get_id()))
             pin_scale(window, std::nullopt);
-        bool waiting_form = widget_transitions.count(link.window_id) && entering_widget(link.window_id);
-        render_hidden(link.window.lock(), (link.docked() && !waiting_form) || next == widget_link_t::lifecycle_t::handed_over);
         auto widget = wf::toplevel_cast(link.widget.lock());
+        bool waiting_form = (widget_transitions.count(link.window_id) && entering_widget(link.window_id)) ||
+            // Pixman has no retained transition image. Keep the source visible until the card
+            // appears; its mapping transaction has already committed the rail position.
+            (!wf::get_core().is_gles2() && link.docked() && (!widget || !widget->is_mapped()));
+        render_hidden(link.window.lock(), (link.docked() && !waiting_form) || next == widget_link_t::lifecycle_t::handed_over);
         bool hidden = (!link.docked() && next != widget_link_t::lifecycle_t::handed_over) || link.away || waiting_form;
         if (!link.docked() && !link.previewing()) stop_widget_transition(widget);
         render_hidden(widget, hidden);
@@ -3287,6 +3882,38 @@ class scottland_plugin_t : public wf::plugin_interface_t,
         if (!entries.is_array())
         {
             model.version = std::max(model.version, (uint64_t)entries["version"].as_int64());
+            if (entries.has_member("next_note_id") && entries["next_note_id"].is_int())
+                model.next_note_id = std::max<int64_t>(1, entries["next_note_id"].as_int64());
+            if (entries.has_member("notes") && entries["notes"].is_array())
+            {
+                auto saved_notes = entries["notes"];
+                for (size_t i = 0; i < saved_notes.size(); ++i)
+                {
+                    auto saved_window = saved_notes[i];
+                    if (!saved_window.has_member("id") || !saved_window["id"].is_int()) continue;
+                    const auto window_id = saved_window["id"].as_int64();
+                    if (window_id <= 0 || !model.windows.count(uint64_t(window_id)) ||
+                        !saved_window.has_member("notes") || !saved_window["notes"].is_array()) continue;
+                    auto saved_list = saved_window["notes"];
+                    auto& notes = model.notes[uint64_t(window_id)];
+                    for (size_t j = 0; j < saved_list.size(); ++j)
+                    {
+                        auto saved = saved_list[j];
+                        if (!saved.has_member("id") || !saved["id"].is_int() ||
+                            !saved.has_member("writer") || !saved["writer"].is_string() ||
+                            !saved.has_member("text") || !saved["text"].is_string()) continue;
+                        scottland::window_notes::note_t note{saved["id"].as_int64(),
+                            saved["writer"].as_string(), saved["text"].as_string()};
+                        if (note.id <= 0 || !scottland::window_notes::valid_writer(note.writer) ||
+                            !scottland::window_notes::valid_text(note.text)) continue;
+                        notes.push_back(note);
+                        if (note.id < std::numeric_limits<int64_t>::max())
+                            model.next_note_id = std::max(model.next_note_id, note.id + 1);
+                    }
+
+                    if (notes.empty()) model.notes.erase(uint64_t(window_id));
+                }
+            }
             auto mode = entries.has_member("widget_mode") ?
                 parse_widget_mode(entries["widget_mode"].as_string()) : std::nullopt;
             model.widget_mode = mode ? *mode :
@@ -3303,6 +3930,18 @@ class scottland_plugin_t : public wf::plugin_interface_t,
                 }
                 found->second.scale = entry["scale"].as_double();
                 if (entry.has_member("placement")) found->second.placement = read_memory(entry["placement"]);
+                if (entry.has_member("provenance") && entry["provenance"].is_object() &&
+                    entry["provenance"].has_member("launched_at") && entry["provenance"]["launched_at"].is_int64())
+                {
+                    auto value = entry["provenance"];
+                    provenance_record_t record;
+                    if (value.has_member("name") && value["name"].is_string()) record.name = value["name"].as_string();
+                    if (value.has_member("sender") && value["sender"].is_string()) record.sender = value["sender"].as_string();
+                    if (value.has_member("launcher") && value["launcher"].is_string()) record.launcher = value["launcher"].as_string();
+                    if (value.has_member("knock") && value["knock"].is_string()) record.knock = value["knock"].as_string();
+                    record.launched_at = value["launched_at"].as_int64();
+                    found->second.provenance = std::move(record);
+                }
                 if (entry.has_member("pending_rail")) found->second.pending_rail = scottland::windowing::point{
                     entry["pending_rail"]["x"].as_double(), entry["pending_rail"]["y"].as_double()};
                 if (entry.has_member("pinned_scale") && entry["pinned_scale"].is_double())
@@ -3566,14 +4205,15 @@ class scottland_plugin_t : public wf::plugin_interface_t,
         }
     }
 
-    void set_drag_layout_offset(wayfire_toplevel_view view, double dx, double dy)
+    void set_drag_layout_offset(wayfire_toplevel_view view, double dx, double dy, double scale = 1)
     {
         auto frame = view ? frame_of(view, false) : nullptr;
         if (!frame || (std::abs(frame->drag_layout_x - dx) < 0.0001 &&
-            std::abs(frame->drag_layout_y - dy) < 0.0001)) return;
+            std::abs(frame->drag_layout_y - dy) < 0.0001 && std::abs(frame->drag_layout_scale - scale) < 0.00001)) return;
         frame->damage();
         frame->drag_layout_x = dx;
         frame->drag_layout_y = dy;
+        frame->drag_layout_scale = scale;
         frame->damage();
         view->damage();
     }
@@ -3655,6 +4295,7 @@ class scottland_plugin_t : public wf::plugin_interface_t,
             } else ++it;
         }
 
+        update_note_visuals();
         return !rail_layout_motions.empty();
     }
 
@@ -3713,6 +4354,9 @@ class scottland_plugin_t : public wf::plugin_interface_t,
         rail.dragged = 0;
         rail.left = false;
         rail.top = rail.bottom = 0;
+        rail.has_focused = false;
+        rail.focused_id = 0;
+        rail.focused_lo = rail.focused_hi = 0;
         rail.last_item = rail.solved_item = {};
         rail.pause_anchor = {};
         rail.pause_deadline = 0;
@@ -3733,6 +4377,8 @@ class scottland_plugin_t : public wf::plugin_interface_t,
         std::vector<scottland::drag_actor_position_t> origins;
         intervals.reserve(model.widgets.size());
         origins.reserve(model.widgets.size());
+        auto active = wf::get_core().seat->get_active_view();
+        rail.has_focused = false;
         for (auto& [window_id, link] : model.widgets)
         {
             // Widgets hidden by Super+M keep their places (they come back); full screen's don't count.
@@ -3749,6 +4395,16 @@ class scottland_plugin_t : public wf::plugin_interface_t,
                 rect.y1 -= frame->drag_layout_y;
                 rect.y2 -= frame->drag_layout_y;
             }
+            // The focused card stays fixed and is held out of the movable set so the
+            // solver never offers it a shift, same as the dragged card itself.
+            if (active && active.get() == widget.get())
+            {
+                rail.has_focused = true;
+                rail.focused_id = widget->get_id();
+                rail.focused_lo = rect.y1;
+                rail.focused_hi = rect.y2;
+                continue;
+            }
             auto geometry = widget->get_geometry();
             intervals.push_back({widget->get_id(), rect.y1, rect.y2});
             origins.push_back({widget->get_id(), (double)geometry.x, (double)geometry.y});
@@ -3758,7 +4414,8 @@ class scottland_plugin_t : public wf::plugin_interface_t,
         auto area = output->workarea->get_workarea();
         double top = area.y + WIDGET_INSET;
         double bottom = area.y + area.height - WIDGET_INSET;
-        if (bottom < top || !rail.solver.begin(intervals) ||
+        scottland::rail::interval_t fixed{rail.focused_id, rail.focused_lo, rail.focused_hi};
+        if (bottom < top || !rail.solver.begin(intervals, rail.has_focused ? &fixed : nullptr) ||
             !rail.presentation.begin(origins, scottland::rail::MAX_ACTORS)) return false;
 
         rail.output = output;
@@ -3777,6 +4434,9 @@ class scottland_plugin_t : public wf::plugin_interface_t,
         rail.last_item = item;
         rail.has_item = true;
         rail.solved_item = item;
+        // Focus is a fixed divider. The solver considers only actors on the landing's side,
+        // so an overfull opposite side cannot erase useful shifts and no actor crosses focus.
+        // An item overlapping focus has no phantom landing.
         rail.solver.solve(item.y1, item.y2, rail.top, rail.bottom);
         auto& shifts = rail.solver.shifts();
         for (size_t i = 0; i < rail.presentation.size(); ++i)
@@ -4306,6 +4966,7 @@ class scottland_plugin_t : public wf::plugin_interface_t,
 
     wf::json_t model_snapshot(const std::string& slice)
     {
+        if (slice == "notes") return notes_slice_snapshot();
         auto reply = wf::ipc::json_ok();
         reply["collapsed"] = model.widget_mode == widget_mode_t::collapsed;
         reply["widget_mode"] = widget_mode_name(model.widget_mode);
@@ -4336,6 +4997,7 @@ class scottland_plugin_t : public wf::plugin_interface_t,
                 sources.append(source);
             }
             entry["attention"] = sources;
+            entry["opacity_override"] = opacity_override_name(state.opacity_override);
             if (slice != "attention")
             {
                 entry["app_id"] = state.app_id;
@@ -4350,6 +5012,7 @@ class scottland_plugin_t : public wf::plugin_interface_t,
                 entry["collapsed"] = represented && represented->collapsed;
                 if (slice == "desktop")
                 {
+                    if (state.provenance) entry["provenance"] = state.provenance->snapshot();
                     if (model.drag.morph && model.drag.morph->dragged.lock().get() == state.view.lock().get())
                     {
                         entry["form"] = "morphing";
@@ -4433,10 +5096,16 @@ class scottland_plugin_t : public wf::plugin_interface_t,
     bool installing_model = true;  // no partial init/handover snapshots escape
     std::map<std::string, std::string> published_slices;
     std::map<std::string, uint64_t> published_versions;
+    uint64_t published_version(const std::string& slice) const
+    {
+        auto found = published_versions.find(slice);
+        return found == published_versions.end() ? model.version : found->second;
+    }
     // A transaction that changes many windows at once (a spread commit) publishes the model once
     // at its end instead of once per change: each publish serializes the whole desktop.
     int publish_batch = 0;
     bool publish_pending = false;
+    bool publish_force_notes_pending = false;
     struct publish_batch_t
     {
         scottland_plugin_t *self;
@@ -4446,12 +5115,14 @@ class scottland_plugin_t : public wf::plugin_interface_t,
             if (--self->publish_batch == 0 && self->publish_pending)
             {
                 self->publish_pending = false;
-                self->publish_model();
+                const bool force_notes = self->publish_force_notes_pending;
+                self->publish_force_notes_pending = false;
+                self->publish_model(force_notes);
             }
         }
     };
 
-    void publish_model()
+    void publish_model(bool force_notes = false)
     {
         if (installing_model)
         {
@@ -4461,44 +5132,41 @@ class scottland_plugin_t : public wf::plugin_interface_t,
         if (publish_batch)
         {
             publish_pending = true;
+            publish_force_notes_pending = publish_force_notes_pending || force_notes;
             return;
         }
 
-        auto full = model_snapshot("desktop");
-        auto text = full.serialize();
-        if (published_slices["desktop"] == text)
-        {
-            return;
-        }
-
-        model.version++;
-        published_slices["desktop"] = text;
-        full["version"] = (int64_t)model.version;
-        send_ipc_event(full, "scottland-model#");
-        for (auto slice : {"widgets", "attention"})
+        std::map<std::string, wf::json_t> changed;
+        for (auto slice : {"desktop", "widgets", "attention", "notes"})
         {
             auto snapshot = model_snapshot(slice);
             auto value = snapshot.serialize();
-            if (published_slices[slice] != value)
-            {
-                published_slices[slice] = value;
-                published_versions[slice] = model.version;
-                snapshot["version"] = (int64_t)model.version;
-                send_ipc_event(snapshot, std::string("scottland-") + slice + "#");
-            }
+            if ((std::string(slice) == "notes" && force_notes) || published_slices[slice] != value)
+                changed.emplace(slice, std::move(snapshot));
+        }
+
+        if (changed.empty()) return;
+        model.version++;
+        for (auto& [slice, snapshot] : changed)
+        {
+            published_slices[slice] = model_snapshot(slice).serialize();
+            published_versions[slice] = model.version;
+            snapshot["version"] = (int64_t)model.version;
+            const std::string event = slice == "desktop" ? "scottland-model#" : "scottland-" + slice + "#";
+            send_ipc_event(snapshot, event);
         }
     }
 
     wf::ipc::method_callback desktop_state = [=] (wf::json_t data) -> wf::json_t
     {
         std::string slice = data.has_member("slice") && data["slice"].is_string() ? data["slice"].as_string() : "desktop";
-        if ((slice != "desktop") && (slice != "widgets") && (slice != "attention"))
+        if ((slice != "desktop") && (slice != "widgets") && (slice != "attention") && (slice != "notes"))
         {
             return wf::ipc::json_error("unknown desktop-model slice");
         }
 
         auto reply = model_snapshot(slice);
-        reply["version"] = (int64_t)model.version;
+        reply["version"] = (int64_t)published_version(slice);
         return reply;
     };
     wf::ipc::method_callback_full subscribe_model = [=] (wf::json_t data, wf::ipc::client_interface_t *client) -> wf::json_t
@@ -4528,7 +5196,7 @@ class scottland_plugin_t : public wf::plugin_interface_t,
     {
         auto reply = wf::ipc::json_ok();
         reply["widgets"] = widget_snapshot();
-        reply["version"] = (int64_t)model.version;
+        reply["version"] = (int64_t)published_version("widgets");
         return reply;
     };
 
@@ -4800,6 +5468,50 @@ class scottland_plugin_t : public wf::plugin_interface_t,
         return true;
     }
 
+    /** IPC scottland/release-options {options}: hand the named scottland/ options back to the
+     *  config file. wayfire/set-config-options locks every option it sets, and a locked option
+     *  ignores the file until restart, so a value Settings previewed would outrank a later hand
+     *  edit. Clearing the lock leaves each value as it is; the next file reload applies the
+     *  file's value (S4, docs/rulings.md "file wins"). Options outside scottland/ are left alone. */
+    wf::ipc::method_callback release_options_method = [=] (wf::json_t data) -> wf::json_t
+    {
+        if (!data.has_member("options") || !data["options"].is_array())
+        {
+            return wf::ipc::json_error("release-options needs options: an array of option names");
+        }
+
+        int released = 0;
+        for (size_t i = 0; i < data["options"].size(); ++i)
+        {
+            if (!data["options"][i].is_string())
+            {
+                return wf::ipc::json_error("each option must be a section/name string");
+            }
+
+            auto name = data["options"][i].as_string();
+            if (name.rfind("scottland/", 0) != 0)
+            {
+                continue;
+            }
+
+            auto option = wf::detail::load_raw_option(name);
+            if (option && option->is_locked())
+            {
+                // Locks are counted, one per set-config-options call; drain them all.
+                while (option->is_locked())
+                {
+                    option->set_locked(false);
+                }
+
+                ++released;
+            }
+        }
+
+        auto reply = wf::ipc::json_ok();
+        reply["released"] = released;
+        return reply;
+    };
+
     /** IPC scottland/present {window}: "I want to see this now" (L30). A widget's window opens
      *  as if its widget were clicked; a window in a side zone flies to the middle of its screen,
      *  growing to 100% there; a window already in the center zone stays where it is. All are
@@ -4978,21 +5690,28 @@ class scottland_plugin_t : public wf::plugin_interface_t,
                 start_touch_drag(view, finger);
             } else
             {
-                start_pointer_drag(view);
+                start_pointer_drag(view, BTN_LEFT, "halo press");
             }
         }
     }
 
-    // Touchpad window gestures (L23, L24). A three-finger swipe moves the window under the pointer
-    // through the same live drag as Super+drag; a
-    // three-finger click-drag (clickfinger's middle button) resizes it around its center. A
-    // three-finger click that doesn't move stays a middle click, replayed to the app on release.
+    // Touchpad window gestures (L23, L24, R5). A three-finger swipe moves the window under the
+    // pointer through the same live drag as Super+drag. A clickfinger middle press keeps its quick
+    // click, center resize, and WK39 hold forms whether or not three-finger gestures are enabled.
     wf::option_wrapper_t<bool> touchpad_gestures{"scottland/touchpad_gestures"};
     bool swipe_moving = false;
-    bool middle_pending  = false;
+    bool middle_pending  = false;  // touchpad clickfinger press awaiting a click, resize, or hold
+    bool middle_dragging = false;
     bool middle_resizing = false;
+    bool middle_consumed = false;
     wf::pointf_t middle_origin;
     std::weak_ptr<wf::view_interface_t> middle_view;
+    wlr_input_device *middle_device = nullptr;
+    wlr_surface *middle_surface = nullptr;
+    bool middle_hold_armed = false;
+    uint32_t middle_hold_began = 0;
+    uint64_t middle_hold_partner = 0;
+    wf::wl_timer<false> middle_hold_timer;
     bool mouse_middle_pending = false;
     bool mouse_middle_dragging = false;
     bool mouse_middle_consumed = false;
@@ -5000,21 +5719,103 @@ class scottland_plugin_t : public wf::plugin_interface_t,
     std::weak_ptr<wf::view_interface_t> mouse_middle_view;
     wlr_input_device *mouse_middle_device = nullptr;
     wlr_surface *mouse_middle_surface = nullptr;
+    bool mouse_middle_hold_armed = false;
+    uint32_t mouse_middle_hold_began = 0;
+    uint64_t mouse_middle_hold_partner = 0;
+    wf::wl_timer<false> mouse_middle_hold_timer;
+    bool tablet_middle_pending = false;
+    bool tablet_middle_dragging = false;
+    bool tablet_middle_consumed = false;
+    bool tablet_middle_release_pending = false;
+    bool tablet_middle_replay_before_release = false;
+    bool tablet_middle_restore_cursor = false;
+    wf::pointf_t tablet_middle_origin;
+    wf::pointf_t tablet_middle_release_point;
+    std::weak_ptr<wf::view_interface_t> tablet_middle_view;
+    wlr_input_device *tablet_middle_device = nullptr;
+    wlr_surface *tablet_middle_surface = nullptr;
+    wf::output_t *tablet_middle_output = nullptr;
+    bool tablet_middle_hold_armed = false;
+    uint32_t tablet_middle_hold_began = 0;
+    uint64_t tablet_middle_hold_partner = 0;
+    wf::wl_timer<false> tablet_middle_hold_timer;
     bool test_touchpad_pointers = false;  // scottland/test-input: count every pointer as a touchpad
+
+    bool touchpad_middle_active() const
+    {
+        return middle_pending || middle_dragging || middle_resizing || middle_consumed;
+    }
 
     bool mouse_middle_active() const
     {
         return mouse_middle_pending || mouse_middle_dragging || mouse_middle_consumed;
     }
 
+    bool tablet_middle_active() const
+    {
+        return tablet_middle_pending || tablet_middle_dragging || tablet_middle_consumed ||
+            tablet_middle_release_pending;
+    }
+
+    bool middle_gesture_active() const
+    {
+        return touchpad_middle_active() || mouse_middle_active() || tablet_middle_active();
+    }
+
+    void clear_touchpad_middle_gesture()
+    {
+        if (middle_hold_armed)
+        {
+            middle_hold_armed = false;
+            middle_hold_timer.disconnect();
+            cancel_hold_ring(false);
+        }
+        middle_pending = false;
+        middle_dragging = false;
+        middle_resizing = false;
+        middle_consumed = false;
+        middle_view.reset();
+        middle_device = nullptr;
+        middle_surface = nullptr;
+        middle_hold_partner = 0;
+    }
+
     void clear_mouse_middle_gesture()
     {
+        if (mouse_middle_hold_armed)
+        {
+            mouse_middle_hold_armed = false;
+            mouse_middle_hold_timer.disconnect();
+            cancel_hold_ring(false);
+        }
         mouse_middle_pending = false;
         mouse_middle_dragging = false;
         mouse_middle_consumed = false;
         mouse_middle_view.reset();
         mouse_middle_device = nullptr;
         mouse_middle_surface = nullptr;
+        mouse_middle_hold_partner = 0;
+    }
+
+    void clear_tablet_middle_gesture()
+    {
+        if (tablet_middle_hold_armed)
+        {
+            tablet_middle_hold_armed = false;
+            tablet_middle_hold_timer.disconnect();
+            cancel_hold_ring(false);
+        }
+        tablet_middle_pending = false;
+        tablet_middle_dragging = false;
+        tablet_middle_consumed = false;
+        tablet_middle_release_pending = false;
+        tablet_middle_replay_before_release = false;
+        tablet_middle_restore_cursor = false;
+        tablet_middle_view.reset();
+        tablet_middle_device = nullptr;
+        tablet_middle_surface = nullptr;
+        tablet_middle_output = nullptr;
+        tablet_middle_hold_partner = 0;
     }
 
     bool is_touchpad(wlr_input_device *device)
@@ -5045,6 +5846,142 @@ class scottland_plugin_t : public wf::plugin_interface_t,
         return view;
     }
 
+    /** The halo can have no pointer focus node or client surface. Resolve that empty scene hit
+     * with the same topmost-frame selection used to track the halo under the cursor. */
+    wayfire_toplevel_view middle_press_target()
+    {
+        auto& core = wf::get_core();
+        auto focus = core.get_cursor_focus();
+        auto hit = core.scene()->find_node_at(core.get_cursor_position());
+        auto frame = focus ? dynamic_cast<scottland::frame_t*>(focus.get()) : nullptr;
+        if (!frame && hit)
+        {
+            frame = dynamic_cast<scottland::frame_t*>(hit->node.get());
+        }
+
+        auto cursor_view = wf::toplevel_cast(core.get_cursor_focus_view());
+        auto view = frame ? frame->toplevel() : (hit ?
+            wf::toplevel_cast(wf::node_to_view(hit->node->shared_from_this())) : cursor_view);
+        if (!focus && !hit && !cursor_view)
+        {
+            auto cursor = core.get_cursor_position();
+            auto output = core.output_layout->find_closest_output(cursor);
+            if (output && !output->is_plugin_active("move") &&
+                !output->is_plugin_active("scottland-resize"))
+            {
+                auto local = cursor - wf::origin(output->get_layout_geometry());
+                auto halo_frame = frame_near(output, local);
+                view = halo_frame ? halo_frame->toplevel() : nullptr;
+            }
+        }
+
+        if (!view || !view->is_mapped() || view->pending_fullscreen() || !frame_of(view, false))
+        {
+            return nullptr;
+        }
+
+        return view;
+    }
+
+    /** Tablet input can move the scene cursor without the pointer-focus signal identifying the
+     * tablet's recipient. Resolve the target strictly from the tool's current scene point. */
+    wayfire_toplevel_view tablet_middle_press_target(const wf::pointf_t& point)
+    {
+        auto& core = wf::get_core();
+        auto hit = core.scene()->find_node_at(point);
+        auto frame = hit ? dynamic_cast<scottland::frame_t*>(hit->node.get()) : nullptr;
+        auto view = frame ? frame->toplevel() : (hit ?
+            wf::toplevel_cast(wf::node_to_view(hit->node->shared_from_this())) : nullptr);
+        if (!view && !hit)
+        {
+            auto output = core.output_layout->find_closest_output(point);
+            if (output && !output->is_plugin_active("move") &&
+                !output->is_plugin_active("scottland-resize"))
+            {
+                auto local = point - wf::origin(output->get_layout_geometry());
+                auto halo_frame = frame_near(output, local);
+                view = halo_frame ? halo_frame->toplevel() : nullptr;
+            }
+        }
+
+        if (!view || !view->is_mapped() || view->pending_fullscreen() || !frame_of(view, false))
+        {
+            return nullptr;
+        }
+
+        return view;
+    }
+
+    std::optional<wf::scene::input_node_t> middle_input_node_at(
+        const wf::pointf_t& at, wf::scene::node_ptr excluded_grab = nullptr)
+    {
+        auto root = wf::get_core().scene();
+        std::optional<wf::scene::input_node_t> hit;
+        if (excluded_grab && dynamic_cast<wf::scene::grab_node_t*>(excluded_grab.get()))
+        {
+            // input_grab_t inserts its node directly into the root's top-to-bottom children.
+            // Preserve normal scene order while omitting only the tablet capture grab.
+            auto local = root->to_local(at);
+            for (const auto& node : root->get_children())
+            {
+                if ((node == excluded_grab) || !node->is_enabled())
+                {
+                    continue;
+                }
+
+                hit = node->find_node_at(local);
+                if (hit)
+                {
+                    break;
+                }
+            }
+        } else
+        {
+            hit = root->find_node_at(at);
+        }
+
+        return hit;
+    }
+
+    wlr_surface *middle_surface_at(const wf::pointf_t& at, wf::scene::node_ptr excluded_grab = nullptr)
+    {
+        auto hit = middle_input_node_at(at, excluded_grab);
+        auto surface_node = hit ? dynamic_cast<wf::scene::wlr_surface_node_t*>(hit->node.get()) : nullptr;
+        return surface_node ? surface_node->get_surface() : nullptr;
+    }
+
+    wf::json_t middle_hit_target_at(const wf::pointf_t& at, wf::scene::node_ptr excluded_grab = nullptr)
+    {
+        auto result = wf::ipc::json_ok();
+        result["window_id"] = (int64_t)-1;
+        result["window"] = "other";
+        result["part"] = "other";
+
+        auto hit = middle_input_node_at(at, excluded_grab);
+        if (!hit) return result;
+
+        auto frame = dynamic_cast<scottland::frame_t*>(hit->node.get());
+        auto surface = dynamic_cast<wf::scene::wlr_surface_node_t*>(hit->node.get());
+        wayfire_toplevel_view view;
+        if (frame)
+        {
+            view = frame->toplevel();
+            result["part"] = "frame_or_expanded_hit_area";
+        } else if (surface)
+        {
+            view = wf::toplevel_cast(wf::node_to_view(hit->node->shared_from_this()));
+            result["part"] = "client_surface";
+        }
+
+        if (view)
+        {
+            result["window_id"] = (int64_t)view->get_id();
+            result["window"] = view->get_title();
+        }
+
+        return result;
+    }
+
     bool pointer_focus_is_layer_shell()
     {
         auto seat = wf::get_core().get_current_seat();
@@ -5053,91 +5990,142 @@ class scottland_plugin_t : public wf::plugin_interface_t,
         return root_surface && wlr_layer_surface_v1_try_from_wlr_surface(root_surface);
     }
 
-    void swipe_begin(uint32_t fingers)
+    void swipe_begin(wlr_input_device *device, uint32_t fingers)
     {
-        cancel_touchpad_hold(); // the fingers moved first: a drag (L23)
-        if (!touchpad_gestures || (fingers != 3) || drag->view || swipe_moving || mouse_middle_active())
+        if (hold_offer && hold_offer->active)
         {
+            // Only the offer's own fingers carry it on: a three-finger swipe from the touchpad
+            // whose hold made it drives the suspended drag (the hotspot is measured from here).
+            // Any other swipe (another finger count, another device, a pointer's offer) is not
+            // this gesture and changes nothing.
+            if (hold_offer->owner.kind == hold_owner_t::touchpad && hold_offer->owner.device == device &&
+                fingers == 3 && touchpad_gestures && drag->view && !swipe_moving)
+            {
+                hold_offer_abandoned.disconnect();
+                swipe_moving = true; swipe_device = device;
+                hold_offer->from_libinput_hold = false;
+                LOGI("scottland: touchpad swipe continues the offer: ", fingers, " fingers");
+            } else LOGI("scottland: touchpad swipe began: ", fingers, " fingers, not the offer's gesture: ignored");
+            return;
+        }
+        // Resting fingers jitter, so libinput may end its hold gesture and report a swipe while
+        // they barely move. A three-finger swipe from the same touchpad continues the hold: same
+        // start time, same partner.
+        auto resting = touchpad_hold ? touchpad_hold : resting_hold;
+        if (resting && resting->device != device) resting.reset();
+        touchpad_hold.reset(); touchpad_hold_timer.disconnect();
+        resting_hold.reset(); resting_hold_expiry.disconnect();
+        LOGI("scottland: touchpad swipe began: ", fingers, " fingers", resting ?
+            ", continuing a three-finger hold of " + std::to_string(int32_t(now_msec() - resting->began)) + " ms" : "");
+        if (!touchpad_gestures || (fingers != 3) || drag->view || swipe_moving || middle_gesture_active())
+        {
+            cancel_hold_ring(false);
             return;
         }
 
         auto view = gesture_target();
         if (!view || !(view->get_allowed_actions() & wf::VIEW_ALLOW_MOVE))
         {
+            cancel_hold_ring(false);
             return;
         }
 
+        uint64_t partner = resting ? resting->partner : focused_app();
         wf::get_core().default_wm->focus_raise_view(view);
-        drag->set_input(-1, true);
+        drag->set_input(-1, true, BTN_LEFT, false, device, true);
         drag->set_pending_drag(wf::get_core().get_cursor_position());
         drag->start_drag(view);
         note_drag_start();  // now, where the fingers began: the first update may be a while
-        swipe_moving = true;
+        swipe_moving = true; swipe_device = device;
+        if (drag->view == view)
+            arm_drag_hold("three-finger swipe", partner, {hold_owner_t::touchpad, device},
+                resting ? now_msec() - resting->began : 0);
+        else cancel_hold_ring(false);
     }
 
-    void swipe_update(double dx, double dy)
+    void swipe_update(wlr_input_device *device, double dx, double dy)
     {
         if (!swipe_moving || !drag->view)
         {
             swipe_moving = false;  // its drag ended some other way
             return;
         }
+        if (device != swipe_device) return;  // another touchpad's gesture is not this drag
 
         // Gestures don't move the pointer; the fingers carry both pointer and window.
         wf::get_core().warp_cursor(wf::get_core().get_cursor_position() + wf::pointf_t{dx, dy});
         drag->handle_motion(wf::get_core().get_cursor_position());
     }
 
-    void swipe_end()
+    void swipe_end(wlr_input_device *device, bool cancelled)
     {
-        if (swipe_moving)
+        if (swipe_moving && device != swipe_device) return;
+        LOGI("scottland: touchpad swipe ended", cancelled ? " (cancelled by libinput)" : "", swipe_moving ? "" : " (no window drag)");
+        if (!swipe_moving) return;
+        if (cancelled && hold_offer && hold_offer->active)
         {
-            // The fingers lifted: the drag ends now. (A drag of the same window soon after counts
-            // as the same move only for where Esc sends it back, WG14.)
-            swipe_moving = false;
-            drag->handle_input_released();
+            abandon_hold_offer("the fingers' gesture was cancelled, not lifted");
+            return;
         }
+        // The fingers lifted: the drag ends now (an offer is taken within its hotspot). (A drag of
+        // the same window soon after counts as the same move only for where Esc sends it back.)
+        swipe_moving = false;
+        drag->handle_input_released();
     }
+    wlr_input_device *swipe_device = nullptr;
 
     wf::signal::connection_t<wf::input_event_signal<wlr_pointer_swipe_begin_event>> on_swipe_begin =
-        [=] (wf::input_event_signal<wlr_pointer_swipe_begin_event> *ev) { swipe_begin(ev->event->fingers); };
+        [=] (wf::input_event_signal<wlr_pointer_swipe_begin_event> *ev) { swipe_begin(ev->device, ev->event->fingers); };
     wf::signal::connection_t<wf::input_event_signal<wlr_pointer_swipe_update_event>> on_swipe_update =
         [=] (wf::input_event_signal<wlr_pointer_swipe_update_event> *ev)
     {
-        swipe_update(ev->event->dx, ev->event->dy);
+        swipe_update(ev->device, ev->event->dx, ev->event->dy);
     };
     wf::signal::connection_t<wf::input_event_signal<wlr_pointer_swipe_end_event>> on_swipe_end =
-        [=] (wf::input_event_signal<wlr_pointer_swipe_end_event>*) { swipe_end(); };
+        [=] (wf::input_event_signal<wlr_pointer_swipe_end_event> *ev) { swipe_end(ev->device, ev->event->cancelled); };
 
     // Three-finger hold (WK35/WK36): fingers down and still for the hint hold delay, before any
     // click or drag. libinput reports still fingers as a hold gesture and ends it (cancelled) as
     // soon as they move or click, so a swipe (L23) or click (L24) that starts first keeps its
     // meaning. On an unfocused window it pairs with the focused one; on the focused window it
-    // reaches the solo hook. The gesture still reaches the app (it stops kinetic scrolling).
-    struct touchpad_hold_t { uint64_t window = 0, partner = 0; };
+    // solos it; either way as an offer until the fingers lift. The gesture still reaches the app
+    // (it stops kinetic scrolling). Only the hold that began with three fingers on a touchpad is
+    // tracked: another finger count, or another device, never ends or takes it.
+    struct touchpad_hold_t { uint64_t window = 0, partner = 0; uint32_t began = 0; wlr_input_device *device = nullptr; };
+    std::optional<touchpad_hold_t> resting_hold;  // a hold libinput just cancelled, for a swipe to continue
+    wf::wl_timer<false> resting_hold_expiry;
     std::optional<touchpad_hold_t> touchpad_hold;
     wf::wl_timer<false> touchpad_hold_timer;
     std::unique_ptr<virtual_pointer_t> test_touchpad; // scottland/test-touchpad only
 
-    void cancel_touchpad_hold() { touchpad_hold.reset(); touchpad_hold_timer.disconnect(); }
+    void cancel_touchpad_hold()
+    {
+        if (touchpad_hold || resting_hold) cancel_hold_ring(false);
+        touchpad_hold.reset(); touchpad_hold_timer.disconnect();
+        resting_hold.reset(); resting_hold_expiry.disconnect();
+    }
 
     void touchpad_hold_begin(wlr_input_device *device, uint32_t fingers, uint32_t time_msec)
     {
-        cancel_touchpad_hold();
-        if (!touchpad_gestures || (fingers != 3) || !is_touchpad(device) || drag->view || swipe_moving ||
-            mouse_middle_active() ||
-            middle_pending || middle_resizing) return;
         auto view = gesture_target();
-        if (!view) return;
-        auto link = link_of_widget(view);
-        uint64_t window = link ? link->window_id : view->get_id();
-        if (!model.windows.count(window)) return;
-        touchpad_hold = touchpad_hold_t{window, window_keys.focused ? window_keys.focused() : 0};
-        // Timed from the fingers' event, on the same clock as hint holds (WK39).
-        uint32_t delay = std::clamp(int(window_hold_delay), 1, 3000);
+        auto link = view ? link_of_widget(view) : nullptr;
+        uint64_t window = view ? (link ? link->window_id : view->get_id()) : 0;
+        const char *refused = !touchpad_gestures ? "touchpad gestures are off" : fingers != 3 ? "not three fingers" :
+            !is_touchpad(device) ? "not a touchpad" : (drag->view || swipe_moving || hold_offer) ? "a drag or an offer is running" :
+            middle_gesture_active() ? "a middle-button click or drag came first" :
+            !model.windows.count(window) ? "no window under the pointer" : nullptr;
+        LOGI("scottland: touchpad hold began: ", fingers, " fingers on window ", window, refused ? ", ignored: " : "",
+            refused ? refused : "");
+        if (refused) return;  // nothing of it is tracked: its end changes nothing either
+        cancel_touchpad_hold();
         uint32_t now = now_msec(), elapsed = now - time_msec;
-        uint32_t remaining = (elapsed > 1000) ? delay : (elapsed >= delay ? 1 : delay - elapsed);
-        touchpad_hold_timer.set_timeout(remaining, [=] () { touchpad_hold_due(); });
+        if (elapsed > 1000) elapsed = 0;  // an event stamped by another clock counts as now
+        uint32_t delay = hold_delay_ms();
+        elapsed = std::min(elapsed, delay - 1);
+        touchpad_hold = touchpad_hold_t{window, focused_app(), now - elapsed, device};
+        // Timed from the fingers' event, on the same clock as hint holds (WK39).
+        touchpad_hold_timer.set_timeout(delay - elapsed, [=] () { touchpad_hold_due(); });
+        start_hold_ring(0, window, elapsed, delay);
     }
 
     void touchpad_hold_due()
@@ -5147,87 +6135,67 @@ class scottland_plugin_t : public wf::plugin_interface_t,
         // Still the window under the fingers, and nothing grabbed it meanwhile.
         auto view = gesture_target();
         auto link = view ? link_of_widget(view) : nullptr;
-        if (!view || drag->view || swipe_moving || (link ? link->window_id : view->get_id()) != hold.window) return;
-        LOGI("scottland: three-finger hold on ", hold.window, hold.window == hold.partner ? " (focused)" : "");
-        if (hold.window == hold.partner) solo_window(hold.window);
-        else if (hold.partner) pair_windows(hold.window, hold.partner);
+        if (!view || drag->view || swipe_moving || (link ? link->window_id : view->get_id()) != hold.window)
+        {
+            LOGI("scottland: three-finger hold on window ", hold.window, ": the window under the fingers changed");
+            cancel_hold_ring(false);
+            return;
+        }
+        complete_hold_ring();
+        LOGI("scottland: three-finger hold held still ", int32_t(now_msec() - hold.began), " ms on window ", hold.window,
+            ": ", hold.window == hold.partner ? "solo" : hold.partner ? "pair" : "nothing (no focused window)");
+        if (!hold.partner) return;
+        // The fingers are still down: the result is an offer (WK39). Hold it in a suspended
+        // three-finger drag, so lifting commits it and moving the fingers turns it into L23.
+        drag->set_input(-1, true, BTN_LEFT, false, hold.device, true);
+        drag->set_pending_drag(wf::get_core().get_cursor_position());
+        drag->start_drag(view);
+        if (drag->view != view)
+        {
+            if (hold.window == hold.partner) solo_window(hold.window);  // not movable: commit outright
+            else pair_windows(hold.window, hold.partner, true);
+            return;
+        }
+        drag->suspend(true);
+        begin_hold_offer(hold.window, hold.partner, "three-finger hold", {hold_owner_t::touchpad, hold.device}, true);
     }
 
     wf::signal::connection_t<wf::input_event_signal<wlr_pointer_hold_begin_event>> on_hold_begin =
         [=] (wf::input_event_signal<wlr_pointer_hold_begin_event> *ev)
     { touchpad_hold_begin(ev->device, ev->event->fingers, ev->event->time_msec); };
     wf::signal::connection_t<wf::input_event_signal<wlr_pointer_hold_end_event>> on_hold_end =
-        [=] (wf::input_event_signal<wlr_pointer_hold_end_event>*) { cancel_touchpad_hold(); };
-
-    void replay_middle_click()
+        [=] (wf::input_event_signal<wlr_pointer_hold_end_event> *ev)
     {
-        auto seat = wf::get_core().get_current_seat();
-        uint32_t time = now_msec();
-        wlr_seat_pointer_notify_button(seat, time, BTN_MIDDLE, WL_POINTER_BUTTON_STATE_PRESSED);
-        wlr_seat_pointer_notify_frame(seat);
-        wlr_seat_pointer_notify_button(seat, time, BTN_MIDDLE, WL_POINTER_BUTTON_STATE_RELEASED);
-        wlr_seat_pointer_notify_frame(seat);
-    }
-
-    wf::signal::connection_t<wf::input_event_signal<wlr_pointer_button_event>> on_touchpad_button =
-        [=] (wf::input_event_signal<wlr_pointer_button_event> *ev)
-    {
-        if (ev->event->state == WL_POINTER_BUTTON_STATE_PRESSED && is_touchpad(ev->device))
-            cancel_touchpad_hold(); // a click came first (L24)
-        if (!touchpad_gestures || (ev->event->button != BTN_MIDDLE) || !is_touchpad(ev->device) ||
-            mouse_middle_active())
+        bool cancelled = ev->event->cancelled;
+        if (hold_offer && hold_offer->active && hold_offer->from_libinput_hold)
         {
+            // Only the hold that made the offer ends it: a lift takes it; libinput cancelling it
+            // (fingers moved or clicked) hands it to the swipe that follows from those fingers,
+            // and if none comes the gesture was abandoned: refused, never taken.
+            if (hold_offer->owner.device != ev->device) return;
+            LOGI("scottland: touchpad hold ended during its offer (", cancelled ? "cancelled by libinput" : "lifted", ")");
+            if (!cancelled) { drag->handle_input_released(); return; }
+            hold_offer_abandoned.set_timeout(300, [=] () {
+                if (hold_offer && hold_offer->active && hold_offer->from_libinput_hold)
+                    abandon_hold_offer("libinput cancelled the hold and no swipe followed");
+            });
             return;
         }
-
-        if (ev->event->state == WL_POINTER_BUTTON_STATE_PRESSED)
+        if (!touchpad_hold || touchpad_hold->device != ev->device) return;  // not a hold we track
+        LOGI("scottland: touchpad hold ended (", cancelled ? "cancelled by libinput: fingers moved or clicked" :
+            "fingers lifted", ") after ", int32_t(now_msec() - touchpad_hold->began), " ms");
+        // Cancelled holds usually turn into a swipe at once; swipe_begin takes the hold over.
+        if (cancelled)
         {
-            auto view = gesture_target();
-            if (!view || !(view->get_allowed_actions() & wf::VIEW_ALLOW_RESIZE))
-            {
-                return;  // an ordinary middle click
-            }
-
-            // Hold the click until the fingers either move (resize) or lift (middle click).
-            middle_pending = true;
-            middle_origin  = wf::get_core().get_cursor_position();
-            middle_view    = view->weak_from_this();
-            ev->mode = wf::input_event_processing_mode_t::IGNORE;
-        } else if (middle_pending)
-        {
-            middle_pending = false;
-            ev->mode = wf::input_event_processing_mode_t::IGNORE;
-            replay_middle_click();
-        } else if (middle_resizing)
-        {
-            middle_resizing = false;  // the release reaches the resize grab, which ends it
+            resting_hold = touchpad_hold;
+            touchpad_hold.reset(); touchpad_hold_timer.disconnect();
+            resting_hold_expiry.set_timeout(300, [=] () { if (resting_hold) { resting_hold.reset(); cancel_hold_ring(false); } });
+            return;
         }
+        cancel_touchpad_hold();
     };
 
-    void check_middle_drag()
-    {
-        if (!middle_pending)
-        {
-            return;
-        }
-
-        auto cursor = wf::get_core().get_cursor_position();
-        if (std::hypot(cursor.x - middle_origin.x, cursor.y - middle_origin.y) < 8.0)
-        {
-            return;
-        }
-
-        middle_pending = false;
-        auto view   = wf::toplevel_cast(middle_view.lock());
-        auto output = view ? view->get_output() : nullptr;
-        if (view && output && output_instance.count(output) &&
-            output_instance[output]->start(view, BTN_MIDDLE, 1, -1))
-        {
-            middle_resizing = true;
-        }
-    }
-
-    void replay_mouse_middle_click(wf::pointf_t press, wf::pointf_t release, wlr_surface *recipient,
+    void replay_middle_click(wf::pointf_t press, wf::pointf_t release, wlr_surface *recipient,
         wayfire_toplevel_view target)
     {
         if (!recipient || !target || !target->is_mapped())
@@ -5236,13 +6204,28 @@ class scottland_plugin_t : public wf::plugin_interface_t,
         }
 
         auto& core = wf::get_core();
-        auto seat = core.get_current_seat();
+        auto seat = wf::get_core().get_current_seat();
         if (!seat)
         {
             return;
         }
 
+        // A click release can land over another surface or a frame. Check the scene below any
+        // active pointer grab at the original point so only the original recipient can get replay.
+        auto hit = core.scene()->find_node_at(press);
+        auto surface_node = hit ? dynamic_cast<wf::scene::wlr_surface_node_t*>(hit->node.get()) : nullptr;
+        if (!surface_node || (surface_node->get_surface() != recipient))
+        {
+            return;
+        }
+
+        // Re-enter the original surface before replay; restore the real release position after.
         core.warp_cursor(press);
+        if (seat->pointer_state.focused_surface != recipient)
+        {
+            wlr_seat_pointer_notify_enter(seat, recipient, hit->local_coords.x, hit->local_coords.y);
+        }
+
         if (seat->pointer_state.focused_surface == recipient)
         {
             uint32_t time = now_msec();
@@ -5255,38 +6238,127 @@ class scottland_plugin_t : public wf::plugin_interface_t,
         core.warp_cursor(release);
     }
 
-    wf::signal::connection_t<wf::input_event_signal<wlr_pointer_button_event>> on_mouse_middle_button =
+    wf::signal::connection_t<wf::input_event_signal<wlr_pointer_button_event>> on_middle_button =
         [=] (wf::input_event_signal<wlr_pointer_button_event> *ev)
     {
-        if ((ev->event->button != BTN_MIDDLE) || !ev->device ||
-            (ev->device->type != WLR_INPUT_DEVICE_POINTER) || is_touchpad(ev->device))
+        if (ev->event->state == WL_POINTER_BUTTON_STATE_PRESSED && is_touchpad(ev->device))
+            cancel_touchpad_hold(); // a click came first (R3)
+        if (ev->event->button != BTN_MIDDLE)
+        {
+            return;
+        }
+
+        if (is_touchpad(ev->device))
+        {
+            if (ev->event->state == WL_POINTER_BUTTON_STATE_PRESSED)
+            {
+                if ((ev->mode != wf::input_event_processing_mode_t::FULL) ||
+                    middle_gesture_active() || !ev->device || drag->view || pointer_focus_is_layer_shell())
+                {
+                    return;
+                }
+
+                auto view = middle_press_target();
+                if (!view || !(view->get_allowed_actions() & wf::VIEW_ALLOW_MOVE))
+                {
+                    return;  // no movable target: let an ordinary middle click reach the app
+                }
+
+                auto seat = wf::get_core().get_current_seat();
+                middle_pending = true;
+                middle_origin  = wf::get_core().get_cursor_position();
+                middle_view    = view->weak_from_this();
+                middle_device  = ev->device;
+                middle_surface = seat ? seat->pointer_state.focused_surface : nullptr;
+                middle_hold_partner = focused_app();
+                if (middle_hold_partner)
+                {
+                    middle_hold_began = now_msec();
+                    middle_hold_armed = true;
+                    auto link = link_of_widget(view);
+                    uint64_t window = link ? link->window_id : view->get_id();
+                    uint32_t delay = hold_delay_ms();
+                    middle_hold_timer.set_timeout(delay, [this] () { start_touchpad_middle_hold(); });
+                    start_hold_ring(0, window, 0, delay);
+                }
+                ev->mode = wf::input_event_processing_mode_t::IGNORE;
+            } else if ((ev->event->state == WL_POINTER_BUTTON_STATE_RELEASED) && (ev->device == middle_device))
+            {
+                if (middle_pending)
+                {
+                    auto release = wf::get_core().get_cursor_position();
+                    auto press = middle_origin;
+                    auto recipient = middle_surface;
+                    auto target = wf::toplevel_cast(middle_view.lock());
+                    clear_touchpad_middle_gesture();
+                    ev->mode = wf::input_event_processing_mode_t::IGNORE;
+                    replay_middle_click(press, release, recipient, target);
+                } else if (middle_dragging)
+                {
+                    // The post-event handler ends the live drag for this exact owner device.
+                    ev->mode = wf::input_event_processing_mode_t::IGNORE;
+                } else if (middle_resizing)
+                {
+                    // Let center_resize_t receive the owning button release and end the resize.
+                    clear_touchpad_middle_gesture();
+                } else if (middle_consumed)
+                {
+                    clear_touchpad_middle_gesture();
+                    ev->mode = wf::input_event_processing_mode_t::IGNORE;
+                }
+            }
+
+            return;
+        }
+
+        // Tablet tools and other non-mouse devices keep their native middle-button behavior.
+        if (!ev->device || (ev->device->type != WLR_INPUT_DEVICE_POINTER))
         {
             return;
         }
 
         if (ev->event->state == WL_POINTER_BUTTON_STATE_PRESSED)
         {
-            if ((ev->mode != wf::input_event_processing_mode_t::FULL) || mouse_middle_active() ||
-                middle_pending || middle_resizing || drag->view || pointer_focus_is_layer_shell())
+            if ((ev->mode != wf::input_event_processing_mode_t::FULL) || middle_gesture_active() ||
+                !ev->device || drag->view)
             {
                 return;
             }
 
-            auto view = gesture_target();
+            if (pointer_focus_is_layer_shell())
+            {
+                return;  // layer-shell clients are not framed Scottland windows
+            }
+
+            auto view = middle_press_target();
             auto seat = wf::get_core().get_current_seat();
-            if (!seat || !view || !(view->get_allowed_actions() & wf::VIEW_ALLOW_MOVE))
+            auto recipient = seat ? seat->pointer_state.focused_surface : nullptr;
+            if (!view || !(view->get_allowed_actions() & wf::VIEW_ALLOW_MOVE))
             {
-                return;
+                return;  // only a movable framed window can claim the middle press
             }
 
+            // Withhold a real middle press until it resolves to a click or a live move.
             mouse_middle_pending = true;
-            mouse_middle_origin = wf::get_core().get_cursor_position();
-            mouse_middle_view = view->weak_from_this();
-            mouse_middle_device = ev->device;
-            mouse_middle_surface = seat ? seat->pointer_state.focused_surface : nullptr;
+            mouse_middle_origin  = wf::get_core().get_cursor_position();
+            mouse_middle_view    = view->weak_from_this();
+            mouse_middle_device  = ev->device;
+            mouse_middle_hold_partner = focused_app();
+            if (mouse_middle_hold_partner)
+            {
+                mouse_middle_hold_began = now_msec();
+                mouse_middle_hold_armed = true;
+                auto link = link_of_widget(view);
+                uint64_t window = link ? link->window_id : view->get_id();
+                uint32_t delay = hold_delay_ms();
+                mouse_middle_hold_timer.set_timeout(delay, [this] () { start_mouse_middle_hold(); });
+                start_hold_ring(0, window, 0, delay);
+            }
+            // A press on the frame halo has no focused client surface, but can still start a
+            // move. replay_middle_click() deliberately ignores a null recipient on release.
+            mouse_middle_surface = recipient;
             ev->mode = wf::input_event_processing_mode_t::IGNORE;
-        } else if ((ev->event->state == WL_POINTER_BUTTON_STATE_RELEASED) &&
-            (ev->device == mouse_middle_device))
+        } else if ((ev->event->state == WL_POINTER_BUTTON_STATE_RELEASED) && (ev->device == mouse_middle_device))
         {
             if (mouse_middle_pending)
             {
@@ -5296,10 +6368,10 @@ class scottland_plugin_t : public wf::plugin_interface_t,
                 auto target = wf::toplevel_cast(mouse_middle_view.lock());
                 clear_mouse_middle_gesture();
                 ev->mode = wf::input_event_processing_mode_t::IGNORE;
-                replay_mouse_middle_click(press, release, recipient, target);
+                replay_middle_click(press, release, recipient, target);
             } else if (mouse_middle_dragging)
             {
-                // The post-event handler ends this device's live drag.
+                // The post-event handler ends the drag for this exact owner device.
                 ev->mode = wf::input_event_processing_mode_t::IGNORE;
             } else if (mouse_middle_consumed)
             {
@@ -5308,6 +6380,208 @@ class scottland_plugin_t : public wf::plugin_interface_t,
             }
         }
     };
+
+    // Tablet button events are still forwarded when an input-event plugin sets IGNORE. A scene
+    // grab on the active output first removes the tablet tool's focus, so Wayfire records its
+    // held button without delivering it to a client. The grab stays in place through a drag and
+    // is released before a quick-click release only after the original surface is revalidated.
+    wf::signal::connection_t<wf::input_event_signal<wlr_tablet_tool_button_event>> on_tablet_middle_button =
+        [=] (wf::input_event_signal<wlr_tablet_tool_button_event> *ev)
+    {
+        if (ev->event->button != BTN_MIDDLE)
+        {
+            return; // BTN_STYLUS and every other tablet button retain Wayfire's native delivery.
+        }
+
+        if (ev->event->state == WLR_BUTTON_PRESSED)
+        {
+            if ((ev->mode != wf::input_event_processing_mode_t::FULL) || middle_gesture_active() ||
+                !ev->device || drag->view)
+            {
+                return;
+            }
+
+            auto press = wf::get_core().get_cursor_position();
+            auto view = tablet_middle_press_target(press);
+            if (!view || !(view->get_allowed_actions() & wf::VIEW_ALLOW_MOVE))
+            {
+                return; // no eligible target: let the tablet button follow Wayfire's normal path
+            }
+
+            auto output = view->get_output();
+            auto seat = wf::get_core().get_current_seat();
+            if (!output || !seat)
+            {
+                return;
+            }
+
+            auto recipient = middle_surface_at(press);
+            // Save focus before the output switch or drag activation can raise the target.
+            tablet_middle_hold_partner = focused_app();
+            // Output focus is owned by Wayfire's core seat wrapper, not wlr_seat.
+            wf::get_core().seat->focus_output(output);
+            if (!drag->begin_input_capture(output))
+            {
+                return;
+            }
+
+            drag->set_input(-1, true, BTN_MIDDLE, true, ev->device, false, true);
+            drag->set_pending_drag(press);
+            tablet_middle_pending = true;
+            tablet_middle_origin = press;
+            tablet_middle_view = view->weak_from_this();
+            tablet_middle_device = ev->device;
+            tablet_middle_surface = recipient;
+            tablet_middle_output = output;
+            if (tablet_middle_hold_partner)
+            {
+                tablet_middle_hold_began = now_msec();
+                tablet_middle_hold_armed = true;
+                auto link = link_of_widget(view);
+                uint64_t window = link ? link->window_id : view->get_id();
+                uint32_t delay = hold_delay_ms();
+                tablet_middle_hold_timer.set_timeout(delay, [this] () { start_tablet_middle_hold(); });
+                start_hold_ring(0, window, 0, delay);
+            }
+            return;
+        }
+
+        if ((ev->event->state != WLR_BUTTON_RELEASED) || (ev->device != tablet_middle_device) ||
+            (!tablet_middle_pending && !tablet_middle_dragging && !tablet_middle_consumed))
+        {
+            return;
+        }
+
+        auto& core = wf::get_core();
+        tablet_middle_release_point = core.get_cursor_position();
+        tablet_middle_replay_before_release = false;
+        tablet_middle_restore_cursor = false;
+
+        if (tablet_middle_pending)
+        {
+            auto target = wf::toplevel_cast(tablet_middle_view.lock());
+            if (tablet_middle_surface && target && target->is_mapped())
+            {
+                auto capture_node = drag->get_tablet_capture_node();
+                auto release_output = core.output_layout->find_closest_output(tablet_middle_release_point);
+                bool warp_to_press = (middle_surface_at(tablet_middle_release_point, capture_node) != tablet_middle_surface) ||
+                    (release_output != tablet_middle_output);
+                if (warp_to_press)
+                {
+                    core.warp_cursor(tablet_middle_origin);
+                    tablet_middle_restore_cursor = true;
+                }
+
+                if (middle_surface_at(core.get_cursor_position(), capture_node) == tablet_middle_surface)
+                {
+                    // Removing the grab refocuses the original tablet surface synchronously.
+                    // wlroots then replays the held press there, before Wayfire forwards release.
+                    drag->cancel_input_capture();
+                    tablet_middle_replay_before_release = true;
+                }
+            }
+        }
+
+        tablet_middle_pending = false;
+        tablet_middle_release_pending = true;
+    };
+
+    wf::signal::connection_t<wf::post_input_event_signal<wlr_tablet_tool_button_event>> on_tablet_middle_button_post =
+        [=] (wf::post_input_event_signal<wlr_tablet_tool_button_event> *ev)
+    {
+        if ((ev->event->button != BTN_MIDDLE) || (ev->event->state != WLR_BUTTON_RELEASED) ||
+            (ev->device != tablet_middle_device) || !tablet_middle_release_pending)
+        {
+            return;
+        }
+
+        if (tablet_middle_dragging)
+        {
+            drag->handle_input_released();
+        } else if (!tablet_middle_replay_before_release)
+        {
+            // The release has already left wlroots' pressed-button set. Unmapping or covering
+            // the original recipient therefore cannot replay the click to another surface.
+            drag->cancel_input_capture();
+        }
+
+        if (tablet_middle_restore_cursor)
+        {
+            wf::get_core().warp_cursor(tablet_middle_release_point);
+        }
+
+        clear_tablet_middle_gesture();
+        drag->set_input();
+    };
+
+    void check_tablet_middle_drag(wlr_input_device *device)
+    {
+        if (!tablet_middle_pending || (device != tablet_middle_device))
+        {
+            return;
+        }
+
+        auto cursor = wf::get_core().get_cursor_position();
+        if (std::hypot(cursor.x - tablet_middle_origin.x, cursor.y - tablet_middle_origin.y) <= 12.0)
+        {
+            return;
+        }
+
+        if (tablet_middle_hold_armed)
+        {
+            tablet_middle_hold_armed = false;
+            tablet_middle_hold_timer.disconnect();
+            cancel_hold_ring(false);
+        }
+        tablet_middle_pending = false;
+        auto view = wf::toplevel_cast(tablet_middle_view.lock());
+        if (!drag->view && view && view->is_mapped() && (view->get_allowed_actions() & wf::VIEW_ALLOW_MOVE))
+        {
+            drag->set_pending_drag(tablet_middle_origin);
+            drag->start_drag(view); // adopts the pending tablet capture without an ungrab gap
+        }
+
+        tablet_middle_dragging = bool(drag->view) && (drag->view == view);
+        tablet_middle_consumed = !tablet_middle_dragging;
+        if (tablet_middle_dragging)
+        {
+            model.drag.input_override = tablet_middle_origin;
+            note_drag_start();
+        }
+    }
+
+    void check_touchpad_middle_resize(wlr_input_device *device)
+    {
+        if (!middle_pending || (device != middle_device))
+        {
+            return;
+        }
+
+        auto cursor = wf::get_core().get_cursor_position();
+        if (std::hypot(cursor.x - middle_origin.x, cursor.y - middle_origin.y) < 8.0)
+        {
+            return;
+        }
+
+        if (middle_hold_armed)
+        {
+            middle_hold_armed = false;
+            middle_hold_timer.disconnect();
+            cancel_hold_ring(false);
+        }
+        middle_pending = false;
+        auto view = wf::toplevel_cast(middle_view.lock());
+        auto output = view ? view->get_output() : nullptr;
+        if (!drag->view && output && output_instance.count(output) &&
+            output_instance[output]->start(view, BTN_MIDDLE, 1, -1))
+        {
+            middle_resizing = true;
+        } else
+        {
+            // The withheld press must not be followed by an unmatched client release.
+            middle_consumed = true;
+        }
+    }
 
     void check_mouse_middle_drag(wlr_input_device *device)
     {
@@ -5322,12 +6596,18 @@ class scottland_plugin_t : public wf::plugin_interface_t,
             return;
         }
 
+        if (mouse_middle_hold_armed)
+        {
+            mouse_middle_hold_armed = false;
+            mouse_middle_hold_timer.disconnect();
+            cancel_hold_ring(false);
+        }
         mouse_middle_pending = false;
         auto view = wf::toplevel_cast(mouse_middle_view.lock());
         if (!drag->view && view && view->is_mapped() && (view->get_allowed_actions() & wf::VIEW_ALLOW_MOVE))
         {
             // Start at the press point so the original grab point stays under the pointer.
-            drag->set_input(-1, true, BTN_MIDDLE, true);
+            drag->set_input(-1, true, BTN_MIDDLE, true, mouse_middle_device);
             drag->set_pending_drag(mouse_middle_origin);
             drag->start_drag(view);
         }
@@ -5340,17 +6620,6 @@ class scottland_plugin_t : public wf::plugin_interface_t,
             note_drag_start();
         }
     }
-
-    wf::signal::connection_t<wf::input_device_removed_signal> on_mouse_middle_device_removed =
-        [this] (wf::input_device_removed_signal *ev)
-    {
-        if (ev->device && (ev->device->get_wlr_handle() == mouse_middle_device))
-        {
-            bool was_dragging = mouse_middle_dragging;
-            clear_mouse_middle_gesture();
-            if (was_dragging) drag->handle_input_released();
-        }
-    };
 
     // Long press to lift (L25). A finger held still on a window for lift_delay ms lifts it: the
     // app's touch is cancelled (it already had the touch: no delay for scrolling, rotating,
@@ -5871,9 +7140,8 @@ class scottland_plugin_t : public wf::plugin_interface_t,
         });
     }
 
-    // Isolated test sessions only: a virtual touchpad that emits wlroots' touchpad events
-    // (hold, swipe, button) the way libinput's backend does, so they take Wayfire's real input
-    // path: core input signals, plugins, then the client's gesture protocol.
+    // Isolated test sessions only: a virtual touchpad that emits wlroots' touchpad and pointer
+    // events (hold, swipe, motion, button) through Wayfire's real input path.
     wf::ipc::method_callback test_touchpad_input = [=] (wf::json_t data) -> wf::json_t
     {
         if (!getenv("SCOTTLAND_TEST_MODEL")) return wf::ipc::json_error("test sessions only");
@@ -5892,12 +7160,23 @@ class scottland_plugin_t : public wf::plugin_interface_t,
         else if (event == "button") test_touchpad->press(
             data.has_member("button") && data["button"].as_string() == "left" ? BTN_LEFT : BTN_MIDDLE,
             data.has_member("pressed") && data["pressed"].as_bool());
+        else if (event == "motion") test_touchpad->move_to({
+            data.has_member("x") ? data["x"].as_double() : wf::get_core().get_cursor_position().x,
+            data.has_member("y") ? data["y"].as_double() : wf::get_core().get_cursor_position().y});
         else if (!event.empty()) return wf::ipc::json_error("unknown touchpad event");
         auto reply = wf::ipc::json_ok();
         reply["hold_pending"] = bool(touchpad_hold);
         reply["swipe_moving"] = swipe_moving;
         reply["middle_pending"] = middle_pending;
+        reply["middle_dragging"] = middle_dragging;
         reply["middle_resizing"] = middle_resizing;
+        reply["middle_consumed"] = middle_consumed;
+        reply["mouse_middle_pending"] = mouse_middle_pending;
+        reply["mouse_middle_dragging"] = mouse_middle_dragging;
+        reply["mouse_middle_consumed"] = mouse_middle_consumed;
+        reply["tablet_middle_pending"] = tablet_middle_pending;
+        reply["tablet_middle_dragging"] = tablet_middle_dragging;
+        reply["tablet_middle_consumed"] = tablet_middle_consumed;
         reply["dragging"] = bool(drag->view);
         return reply;
     };
@@ -5934,24 +7213,35 @@ class scottland_plugin_t : public wf::plugin_interface_t,
             std::string phase = data["swipe"].as_string();
             if (phase == "begin")
             {
-                swipe_begin(data.has_member("fingers") ? (uint32_t)data["fingers"].as_int() : 3);
+                swipe_begin(nullptr, data.has_member("fingers") ? (uint32_t)data["fingers"].as_int() : 3);
             } else if (phase == "update")
             {
-                swipe_update(data.has_member("dx") ? data["dx"].as_double() : 0.0,
+                swipe_update(nullptr, data.has_member("dx") ? data["dx"].as_double() : 0.0,
                     data.has_member("dy") ? data["dy"].as_double() : 0.0);
             } else if (phase == "end")
             {
-                swipe_end();
+                swipe_end(nullptr, false);
             }
         }
 
         auto reply = wf::ipc::json_ok();
         reply["swipe_moving"]    = swipe_moving;
         reply["middle_pending"]  = middle_pending;
+        reply["middle_dragging"] = middle_dragging;
         reply["middle_resizing"] = middle_resizing;
+        reply["middle_consumed"] = middle_consumed;
+        reply["mouse_middle_pending"] = mouse_middle_pending;
+        reply["mouse_middle_dragging"] = mouse_middle_dragging;
+        reply["mouse_middle_consumed"] = mouse_middle_consumed;
+        reply["tablet_middle_pending"] = tablet_middle_pending;
+        reply["tablet_middle_dragging"] = tablet_middle_dragging;
+        reply["tablet_middle_consumed"] = tablet_middle_consumed;
         reply["hold_armed"] = hold_finger >= 0;
         if (getenv("SCOTTLAND_TEST_MODEL"))
         {
+            auto cursor = wf::get_core().get_cursor_position();
+            reply["cursor_x"] = cursor.x;
+            reply["cursor_y"] = cursor.y;
             auto held = hold_view.lock();
             reply["hold_window"] = held ? held->get_id() : 0;
             auto anchor = drag->view ? drag->view : wf::toplevel_cast(wf::get_core().seat->get_active_view());
@@ -5965,6 +7255,23 @@ class scottland_plugin_t : public wf::plugin_interface_t,
         return reply;
     };
 
+    wf::ipc::method_callback test_hit_target = [=] (wf::json_t data) -> wf::json_t
+    {
+        if (!getenv("SCOTTLAND_TEST_MODEL") || std::string(getenv("SCOTTLAND_TEST_MODEL")) != "1")
+        {
+            return wf::ipc::json_error("test sessions only");
+        }
+
+        if (!data.has_member("x") || !data.has_member("y"))
+        {
+            return wf::ipc::json_error("x and y are required");
+        }
+
+        wf::scene::node_ptr excluded_grab;
+        if (tablet_middle_pending) excluded_grab = drag->get_tablet_capture_node();
+        return middle_hit_target_at({data["x"].as_double(), data["y"].as_double()}, excluded_grab);
+    };
+
     wf::signal::connection_t<wf::post_input_event_signal<wlr_pointer_motion_event>> on_motion =
         [=] (wf::post_input_event_signal<wlr_pointer_motion_event> *ev)
     {
@@ -5973,8 +7280,14 @@ class scottland_plugin_t : public wf::plugin_interface_t,
         {
             drag->handle_motion(wf::get_core().get_cursor_position());
         }
-        check_middle_drag();
+        check_touchpad_middle_resize(ev->device);
+        if (middle_dragging && (ev->device == middle_device))
+        {
+            drag->handle_motion(wf::get_core().get_cursor_position());
+        }
+
         track_pointer();
+        update_note_visuals();
     };
     wf::signal::connection_t<wf::post_input_event_signal<wlr_pointer_motion_absolute_event>> on_motion_abs =
         [=] (wf::post_input_event_signal<wlr_pointer_motion_absolute_event> *ev)
@@ -5984,14 +7297,38 @@ class scottland_plugin_t : public wf::plugin_interface_t,
         {
             drag->handle_motion(wf::get_core().get_cursor_position());
         }
-        check_middle_drag();
+        check_touchpad_middle_resize(ev->device);
+        if (middle_dragging && (ev->device == middle_device))
+        {
+            drag->handle_motion(wf::get_core().get_cursor_position());
+        }
+
         track_pointer();
+        update_note_visuals();
+    };
+    wf::signal::connection_t<wf::post_input_event_signal<wlr_tablet_tool_axis_event>> on_tablet_axis =
+        [=] (wf::post_input_event_signal<wlr_tablet_tool_axis_event> *ev)
+    {
+        check_tablet_middle_drag(ev->device);
+        if (tablet_middle_dragging && (ev->device == tablet_middle_device))
+        {
+            drag->handle_motion(wf::get_core().get_cursor_position());
+        }
+        track_pointer();
+        update_note_visuals();
     };
     wf::signal::connection_t<wf::post_input_event_signal<wlr_pointer_button_event>> on_button =
         [=] (wf::post_input_event_signal<wlr_pointer_button_event> *ev)
     {
         if (ev->event->state == WL_POINTER_BUTTON_STATE_RELEASED)
         {
+            if (middle_dragging && (ev->event->button == BTN_MIDDLE) &&
+                (ev->device == middle_device))
+            {
+                clear_touchpad_middle_gesture();
+                drag->handle_input_released();
+            }
+
             if (mouse_middle_dragging && (ev->event->button == BTN_MIDDLE) &&
                 (ev->device == mouse_middle_device))
             {
@@ -6019,6 +7356,47 @@ class scottland_plugin_t : public wf::plugin_interface_t,
     // Live scaling while a window is dragged. The drag keeps the grabbed point of the window's
     // (transformed) bounding box under the pointer, so rescaling mid-drag stays anchored there.
     std::unique_ptr<scottland::live_drag_t> drag = std::make_unique<scottland::live_drag_t>();
+    wf::signal::connection_t<wf::input_device_removed_signal> on_middle_device_removed =
+        [this] (wf::input_device_removed_signal *ev)
+    {
+        if (ev->device && (ev->device->get_wlr_handle() == middle_device))
+        {
+            bool was_dragging = middle_dragging;
+            if (was_dragging && hold_offer && hold_offer->active &&
+                (hold_offer->owner.device == middle_device))
+            {
+                model.drag.cancelled = true;
+            }
+            clear_touchpad_middle_gesture();
+            if (was_dragging) drag->handle_input_released();
+        }
+
+        if (ev->device && (ev->device->get_wlr_handle() == mouse_middle_device))
+        {
+            bool was_dragging = mouse_middle_dragging;
+            if (was_dragging && hold_offer && hold_offer->active &&
+                (hold_offer->owner.device == mouse_middle_device))
+            {
+                model.drag.cancelled = true;
+            }
+            clear_mouse_middle_gesture();
+            if (was_dragging) drag->handle_input_released();
+        }
+
+        if (ev->device && (ev->device->get_wlr_handle() == tablet_middle_device))
+        {
+            bool was_dragging = tablet_middle_dragging;
+            if (was_dragging && hold_offer && hold_offer->active &&
+                (hold_offer->owner.device == tablet_middle_device))
+            {
+                model.drag.cancelled = true;
+            }
+            clear_tablet_middle_gesture();
+            if (was_dragging) drag->handle_input_released();
+            else drag->cancel_input_capture();
+            drag->set_input();
+        }
+    };
 
     wf::option_wrapper_t<wf::buttonbinding_t> move_button{"scottland/move"};
     wf::option_wrapper_t<wf::buttonbinding_t> move_shift_button{"scottland/move_shift"};
@@ -6026,23 +7404,596 @@ class scottland_plugin_t : public wf::plugin_interface_t,
     {
         auto view = gesture_target();
         if (!view || drag->view) return false;
-        start_pointer_drag(view, wf::buttonbinding_t(move_button).get_button());
+        // A touchpad's tap-and-drag (drag lock) arrives as this same press.
+        start_pointer_drag(view, wf::buttonbinding_t(move_button).get_button(), "Super + press");
         return bool(drag->view);
     };
     wf::button_callback on_move_shift = [this] (auto)
     {
         auto view = gesture_target();
         if (!view || drag->view) return false;
-        start_pointer_drag(view, wf::buttonbinding_t(move_shift_button).get_button());
+        start_pointer_drag(view, wf::buttonbinding_t(move_shift_button).get_button(), "Super + Shift + press");
         return bool(drag->view);
     };
 
-    void start_pointer_drag(wayfire_toplevel_view view, uint32_t button = BTN_LEFT)
+    void start_pointer_drag(wayfire_toplevel_view view, uint32_t button = BTN_LEFT, const char *gesture = "halo press")
     {
-        drag->set_input(-1, false, button);
+        drag->set_input(-1, false, button, false, pressed_device);
         drag->set_pending_drag(wf::get_core().get_cursor_position());
         drag->start_drag(view);
+        if (drag->view != view) return;
+        auto link = link_of_widget(view);
+        uint64_t window = link ? link->window_id : view->get_id();
+        uint64_t partner = pressed_focus;
+        // Drag lock and double-click-and-hold begin with a completed tap that already focused the
+        // window: this press continues it only straight after that tap (no other press between),
+        // soon, with the focus still where the tap left it.
+        if (last_click.window == window && last_click.press + 1 == press_serial && pressed_focus == window &&
+            uint32_t(now_msec() - last_click.at) <= HOLD_CHAIN_MS)
+            partner = last_click.partner;
+        arm_drag_hold(gesture, partner, {hold_owner_t::pointer, pressed_device});
     }
+
+    // Hold forms (WK35/WK36; 2026-10-04: every gesture that drags a window has one). A
+    // pointer, tablet middle-button, or three-finger drag that stays within HOLD_WOBBLE of where it began for the hint
+    // hold delay is a hold. Until it fires the drag is live as ever (L8: the grabbed point stays
+    // under the pointer from the first motion). When it fires, nothing of the drag survives: the
+    // drag is suspended, so the window is drawn back at its true place and scale (it never really
+    // moved), and any rail morph or rail room the wobble began ends. Moving past the wobble first
+    // is an ordinary drag; letting go first is a click. A fired hold is an offer (below). Touch
+    // drags start from a long press already (L25) and keep that meaning.
+    static constexpr double HOLD_WOBBLE = 12.0;  // logical px: hands and resting fingers jitter
+    // Who owns a hold or an offer: only its own device's release, lift, swipe or cancel acts on
+    // it; another device, or a gesture with another finger count, never takes it over.
+    struct hold_owner_t
+    {
+        enum kind_t { pointer, touchpad, tablet } kind = pointer;
+        wlr_input_device *device = nullptr;
+    };
+    struct drag_hold_t
+    {
+        uint64_t window = 0, partner = 0;
+        wf::pointf_t start;
+        double travel = 0;
+        std::string gesture;
+        uint32_t began = 0;  // now_msec when the gesture began (the press, or the fingers)
+        hold_owner_t owner;
+    };
+    std::optional<drag_hold_t> drag_hold;
+    wf::wl_timer<false> drag_hold_timer;
+    uint64_t pressed_focus = 0;  // the app window focused when the latest button went down
+    wlr_input_device *pressed_device = nullptr;  // the pointer device of that press
+    uint64_t press_serial = 0;   // counts every button press
+    static constexpr uint32_t HOLD_CHAIN_MS = 400;
+    struct { uint64_t window = 0, partner = 0; uint32_t at = 0; uint64_t press = 0; } last_click;
+
+    uint64_t focused_app() { return window_keys.focused ? window_keys.focused() : 0; }
+    uint32_t hold_delay_ms() { return std::clamp(int(window_hold_delay), 1, 3000); }
+
+    void arm_drag_hold(const std::string& gesture, uint64_t partner, hold_owner_t owner, uint32_t elapsed = 0)
+    {
+        disarm_drag_hold(nullptr);
+        if (!drag->view || !drag->is_live()) return;  // the legacy move always drops
+        auto link = link_of_widget(drag->view);
+        uint64_t window = link ? link->window_id : drag->view->get_id();
+        if (!model.windows.count(window)) return;
+        if (!partner)
+        {
+            LOGI("scottland: ", gesture, " on window ", window, ": a drag (nothing was focused, so no hold form)");
+            return;
+        }
+        uint32_t delay = hold_delay_ms();
+        elapsed = std::min(elapsed, delay - 1);
+        drag_hold = drag_hold_t{window, partner, wf::get_core().get_cursor_position(), 0, gesture, now_msec() - elapsed, owner};
+        drag_hold_timer.set_timeout(delay - elapsed, [=] () { drag_hold_due(); });
+        start_hold_ring(0, window, elapsed, delay);
+        LOGI("scottland: ", gesture, " on window ", window, " began: a hold if it stays within ", HOLD_WOBBLE,
+            " px for ", delay, " ms", window == partner ? " (focused: solo)" : " (pairs)");
+    }
+
+    void disarm_drag_hold(const char *why)
+    {
+        if (drag_hold && why)
+            LOGI("scottland: ", drag_hold->gesture, " on window ", drag_hold->window, ": ", why, " after ",
+                int32_t(now_msec() - drag_hold->began), " ms, travel ", std::round(drag_hold->travel * 10) / 10, " px");
+        if (drag_hold) cancel_hold_ring(false);
+        drag_hold.reset();
+        drag_hold_timer.disconnect();
+    }
+
+    // The scale pin a held drag's window had before the drag (which clears it once it moves).
+    std::optional<double> held_drag_pin(wayfire_toplevel_view view)
+    {
+        if (model.drag.started) return model.drag.start_pin;
+        auto found = model.windows.find(view->get_id());
+        return found != model.windows.end() ? found->second.pinned_scale : std::nullopt;
+    }
+
+    // A pending hold's motion: the drag itself carries on; past the wobble it is only a drag.
+    void drag_hold_motion(wf::pointf_t at)
+    {
+        if (!drag_hold) return;
+        drag_hold->travel = std::max(drag_hold->travel, std::hypot(at.x - drag_hold->start.x, at.y - drag_hold->start.y));
+        if (drag_hold->travel > HOLD_WOBBLE) disarm_drag_hold("moved past the wobble, a drag");
+    }
+
+    void drag_hold_due()
+    {
+        if (!drag_hold) return;
+        auto hold = *drag_hold;
+        auto link = drag->view ? link_of_widget(drag->view) : nullptr;
+        if (!drag->view || (link ? link->window_id : drag->view->get_id()) != hold.window)
+        {
+            disarm_drag_hold("ended before the hold delay");
+            return;
+        }
+        drag_hold.reset();
+        complete_hold_ring();
+        LOGI("scottland: ", hold.gesture, " held still ", int32_t(now_msec() - hold.began), " ms (travel ",
+            std::round(hold.travel * 10) / 10, " px) on window ", hold.window, ": ",
+            hold.window == hold.partner ? "solo" : "pair with window " + std::to_string(hold.partner));
+        // The drag was a hold: it never really moved the window. Undo what the wobble showed (rail
+        // room, a rail morph and the widget it previewed, a scale change at a zone edge) and draw
+        // the window at its true place; the result is offered while the button or fingers stay down.
+        cancel_rail_drag();
+        if (auto view = wf::toplevel_cast(drag->view); view && !is_widget(view))
+            if (auto preview = link_of_window(view); preview && preview->previewing()) cancel_preview(*preview);
+        end_morph();
+        drag->suspend(true);
+        if (auto view = wf::toplevel_cast(drag->view); view && !is_widget(view) && !view->pending_fullscreen())
+            set_scale(view, held_drag_pin(view).value_or(placement_of(view).scale));
+        begin_hold_offer(hold.window, hold.partner, hold.gesture, hold.owner);
+    }
+
+    // BTN_MIDDLE is initially withheld so a quick release can still replay to its original
+    // recipient. A still press crosses into the same live-drag hold path used by WK39; the
+    // already-held input device remains the sole owner of the resulting offer.
+    bool start_middle_press_hold(wayfire_toplevel_view view, wf::pointf_t origin, uint64_t partner,
+        uint32_t began, wlr_input_device *device, hold_owner_t::kind_t kind, const char *gesture)
+    {
+        if (!partner || !view || !view->is_mapped() || !view->get_output() ||
+            !(view->get_allowed_actions() & wf::VIEW_ALLOW_MOVE))
+        {
+            return false;
+        }
+
+        auto link = link_of_widget(view);
+        uint64_t window = link ? link->window_id : view->get_id();
+        if (!model.windows.count(window)) return false;
+
+        drag->set_input(-1, true, BTN_MIDDLE, true, device, kind == hold_owner_t::touchpad,
+            kind == hold_owner_t::tablet);
+        drag->set_pending_drag(origin);
+        drag->start_drag(view);
+        if ((drag->view != view) || !drag->is_live())
+        {
+            drag->set_input();
+            return false;
+        }
+
+        model.drag.input_override = origin;
+        note_drag_start();
+        drag_hold_timer.disconnect();
+        drag_hold = drag_hold_t{window, partner, origin, 0, gesture, began, {kind, device}};
+        drag_hold_due();
+        return true;
+    }
+
+    void start_touchpad_middle_hold()
+    {
+        if (!middle_hold_armed) return;
+        middle_hold_armed = false;
+        if (!middle_pending)
+        {
+            cancel_hold_ring(false);
+            return;
+        }
+
+        if (!middle_hold_partner)
+        {
+            cancel_hold_ring(false);
+            return; // WK39 has no hold form when no window was focused before the press.
+        }
+
+        auto view = wf::toplevel_cast(middle_view.lock());
+        middle_pending = false;
+        if (!start_middle_press_hold(view, middle_origin, middle_hold_partner,
+            middle_hold_began, middle_device, hold_owner_t::touchpad, "touchpad middle hold"))
+        {
+            middle_consumed = true;
+            cancel_hold_ring(false);
+            return;
+        }
+
+        middle_dragging = true;
+        middle_consumed = false;
+    }
+
+    void start_mouse_middle_hold()
+    {
+        if (!mouse_middle_hold_armed) return;
+        mouse_middle_hold_armed = false;
+        if (!mouse_middle_pending)
+        {
+            cancel_hold_ring(false);
+            return;
+        }
+
+        if (!mouse_middle_hold_partner)
+        {
+            cancel_hold_ring(false);
+            return; // WK39 has no hold form when no window was focused before the press.
+        }
+
+        auto view = wf::toplevel_cast(mouse_middle_view.lock());
+        mouse_middle_pending = false;
+        if (!start_middle_press_hold(view, mouse_middle_origin, mouse_middle_hold_partner,
+            mouse_middle_hold_began, mouse_middle_device, hold_owner_t::pointer, "middle-button hold"))
+        {
+            mouse_middle_consumed = true;
+            cancel_hold_ring(false);
+            return;
+        }
+
+        mouse_middle_dragging = true;
+        mouse_middle_consumed = false;
+    }
+
+    void start_tablet_middle_hold()
+    {
+        if (!tablet_middle_hold_armed) return;
+        tablet_middle_hold_armed = false;
+        if (!tablet_middle_pending)
+        {
+            cancel_hold_ring(false);
+            return;
+        }
+
+        if (!tablet_middle_hold_partner)
+        {
+            cancel_hold_ring(false);
+            return; // WK39 has no hold form when no window was focused before the press.
+        }
+
+        auto view = wf::toplevel_cast(tablet_middle_view.lock());
+        tablet_middle_pending = false;
+        if (!start_middle_press_hold(view, tablet_middle_origin, tablet_middle_hold_partner,
+            tablet_middle_hold_began, tablet_middle_device, hold_owner_t::tablet, "tablet middle hold"))
+        {
+            tablet_middle_consumed = true;
+            cancel_hold_ring(false);
+            return;
+        }
+
+        tablet_middle_dragging = true;
+        tablet_middle_consumed = false;
+    }
+
+    // Hold offers (WK39; 2026-10-05: a solo or pair from a hold is an audition). A pointer,
+    // touchpad, or tablet hold that has fired is an offer while its button or fingers stay down: the
+    // result is shown on the presentation layer, every window at its destination and scale, a
+    // widget as the app it represents, a window joining its partner's screen on that screen (P5:
+    // what you see is what you get). Nothing really moves, so the pointer may not be over the
+    // held window. Letting go, by the owner's own release or lift, without starting to drag
+    // commits it; starting to drag cancels it, everything eases back to exactly where it is and
+    // the held window returns under the pointer to drag as normal; Esc, or the owning gesture
+    // ending without a lift, cancels it. The suspended drag keeps the grab, so motion, release
+    // and Esc arrive through the drag.
+    // Starting to drag is moving beyond the hotspot (scottland/solo_audition_hotspot) from where
+    // the hold fired (2026-10-05). The hint-key hold is intentional and commits outright.
+    struct hold_offer_actor_t
+    {
+        uint64_t window = 0;        // the app window the result moves
+        uint64_t shown = 0;         // the view drawn for it: the window, or its widget card
+        bool card = false;          // shown as its card, morphing into the app (a widget)
+        double tx = 0, ty = 0, ts = 1;  // destination center (layout coordinates) and scale
+        double app_w = 0, app_h = 0;    // the app's size, for a card's morph
+    };
+    struct hold_offer_t
+    {
+        uint64_t window = 0, partner = 0;
+        bool solo = false, active = true;  // inactive: easing back after a refusal
+        std::string gesture;
+        hold_owner_t owner;
+        bool from_libinput_hold = false;   // started by libinput's hold gesture (no swipe yet)
+        wf::pointf_t anchor{0, 0};  // the pointer when the hold fired, layout coordinates
+        double radius = 50;
+        std::vector<hold_offer_actor_t> actors;
+        double progress = 0, ease_from = 0, ease_to = 1;
+        std::chrono::steady_clock::time_point ease_started;
+        bool solving = false, release_pending = false;
+        std::optional<scottland::spread::result_t> result;
+        wf::pointf_t solo_at{0, 0};
+        wf::output_t *output = nullptr;
+        std::string signature;
+        // Windows shown joining from another screen, drawn in front of everything meanwhile
+        // (each output draws only its own windows).
+        std::vector<std::unique_ptr<scottland::view_lift_t>> lifts;
+    };
+    std::optional<hold_offer_t> hold_offer;
+    static constexpr double HOLD_OFFER_EASE_MS = 240;  // showing an offer, and easing it back
+    wf::wl_timer<true> hold_offer_tick;
+    // libinput ended the owning hold as moved or clicked: a swipe from the same fingers takes the
+    // offer over at once; if none comes, the gesture was abandoned, never accepted (refused).
+    wf::wl_timer<false> hold_offer_abandoned;
+    bool restore_without_grow = false;  // a widget the offer showed as its app opens exactly there
+
+    // Add the actor for one window of the result: its destination center (output-local on
+    // `output`) and scale.
+    void add_offer_actor(hold_offer_t& o, uint64_t window_id, double x, double y, double scale, wf::output_t *output)
+    {
+        auto window = wf::toplevel_cast(view_by_id(window_id));
+        if (!window || !output) return;
+        auto origin = output->get_layout_geometry();
+        hold_offer_actor_t a;
+        a.window = window_id;
+        a.tx = x + origin.x; a.ty = y + origin.y; a.ts = scale;
+        if (auto link = link_of_window(window))
+        {
+            auto card = wf::toplevel_cast(link->widget.lock());
+            if (!card || !card->is_mapped() || !frame_of(card, false)) return;
+            a.shown = card->get_id(); a.card = true;
+            auto g = window->get_geometry(); a.app_w = g.width; a.app_h = g.height;
+            // The app's look, as the drag morph shows it (WG22): a capture of its last frame.
+            auto frame = frame_of(card, false);
+            auto image = scottland::widget_image_t::capture(window, 0);
+            frame->morph.snapshot = image;
+            frame->morph.other_geometry = g;
+            frame->morph.snapshot_box = image.box;
+            frame->morph.snapshot_box.x += g.x; frame->morph.snapshot_box.y += g.y;
+        } else
+        {
+            if (!window->is_mapped() || !frame_of(window, false)) return;
+            a.shown = window_id;
+        }
+        // Shown on another screen than its own: lift it so that screen draws it (the dragged
+        // window is drawn that way already).
+        auto shown = wf::toplevel_cast(view_by_id(a.shown));
+        if (shown && shown->get_output() != output && shown != drag->view)
+        {
+            o.lifts.push_back(std::make_unique<scottland::view_lift_t>(shown));
+            // The held window stays in front of the one joining it, and the ring in front of both.
+            if (drag->view && drag->is_live())
+                wf::scene::readd_front(wf::get_core().scene(), drag->view->get_transformed_node());
+            if (hold_ring) hold_ring->placed = false;
+        }
+        o.actors.push_back(a);
+    }
+
+    void hold_offer_present()
+    {
+        if (!hold_offer) return;
+        double p = hold_offer->progress;
+        for (const auto& a : hold_offer->actors)
+        {
+            auto view = wf::toplevel_cast(view_by_id(a.shown));
+            auto frame = view ? frame_of(view, false) : nullptr;
+            if (!frame || !view->get_output()) continue;
+            auto g = view->get_geometry();
+            auto origin = view->get_output()->get_layout_geometry();
+            // Where it is drawn now without the offer, in layout coordinates (a suspended drag
+            // draws its window at its true place in front of everything, on any screen).
+            double ux = origin.x + g.x + g.width / 2.0 + frame->translation_x;
+            double uy = origin.y + g.y + g.height / 2.0 + frame->translation_y;
+            double us = std::max(0.05, (double)frame->scale_x);
+            if (a.card)
+            {
+                // The card morphs into the app at the app's size and destination scale.
+                frame->damage();
+                frame->morph.shape = p; frame->morph.fade = p;
+                frame->morph.w = a.app_w * a.ts; frame->morph.h = a.app_h * a.ts;
+                frame->morph.scale = a.ts;
+                set_drag_layout_offset(view, p * (a.tx - ux), p * (a.ty - uy), 1);
+                frame->damage();
+            } else
+                set_drag_layout_offset(view, p * (a.tx - ux), p * (a.ty - uy), (us + p * (a.ts - us)) / us);
+        }
+    }
+
+    // Everything the offer drew, gone at once (offsets and card morphs).
+    void clear_offer_presentation(hold_offer_t& o)
+    {
+        o.lifts.clear();  // back into their own screens' scenes
+        for (const auto& a : o.actors)
+        {
+            auto view = wf::toplevel_cast(view_by_id(a.shown));
+            if (!view) continue;
+            if (auto frame = a.card ? frame_of(view, false) : nullptr) { frame->damage(); frame->morph = {}; frame->damage(); }
+            set_drag_layout_offset(view, 0, 0, 1);
+        }
+    }
+
+    void hold_offer_ease(double to)
+    {
+        if (!hold_offer) return;
+        hold_offer->ease_from = hold_offer->progress;
+        hold_offer->ease_to = to;
+        hold_offer->ease_started = std::chrono::steady_clock::now();
+        if (!hold_offer_tick.is_connected()) hold_offer_tick.set_timeout(8, [=] () { return hold_offer_step(); });
+        hold_offer_step();
+    }
+
+    bool hold_offer_step()
+    {
+        if (!hold_offer) return false;
+        auto& o = *hold_offer;
+        double t = hints_reduced_motion ? 1.0 : std::clamp(std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - o.ease_started).count() / HOLD_OFFER_EASE_MS, 0.0, 1.0);
+        o.progress = o.ease_from + (o.ease_to - o.ease_from) * t * t * (3 - 2 * t);
+        hold_offer_present();
+        if (t < 1) return true;
+        if (!o.active)  // eased back: nothing of the offer is left
+        {
+            clear_offer_presentation(o);
+            hold_offer.reset();
+            refresh_layout_avoidance();
+        }
+        return false;
+    }
+
+    void begin_hold_offer(uint64_t window_id, uint64_t partner, const std::string& gesture, hold_owner_t owner,
+        bool from_libinput_hold = false)
+    {
+        end_hold_offer();
+        end_morph();                 // nothing of a rail morph may survive into the offer
+        hold_offer_t o;
+        o.window = window_id; o.partner = partner; o.solo = window_id == partner; o.gesture = gesture;
+        o.owner = owner; o.from_libinput_hold = from_libinput_hold;
+        o.anchor = model.drag.input_override.value_or(wf::get_core().get_cursor_position());
+        o.radius = audition_hotspot();
+        auto window = wf::toplevel_cast(view_by_id(window_id));
+        if (!o.solo)
+        {
+            // Pair: both windows' real places, including a widget (as its app) and a window that
+            // joins from another screen (WK36).
+            if (auto plan = plan_pair(window_id, partner, true))
+                for (auto [view, at] : {std::pair{plan->left, plan->fit.left}, std::pair{plan->right, plan->fit.right}})
+                    add_offer_actor(o, view->get_id(), at.x, at.y, plan->fit.scale, plan->output);
+            hold_offer = std::move(o);
+            hold_offer_ease(1);
+        } else if (auto shown = represented_view(window_id); window && shown && shown->get_output() &&
+            !window->pending_fullscreen())
+        {
+            // Solo: the same solve a key solo runs, offered instead of committed.
+            auto output = shown->get_output();
+            o.output = output;
+            o.solo_at = solo_target(window, output);
+            auto g = window->get_geometry();
+            scottland::spread::box box{o.solo_at.x - g.width / 2.0, o.solo_at.y - g.height / 2.0,
+                o.solo_at.x + g.width / 2.0, o.solo_at.y + g.height / 2.0};
+            o.signature = spread_signature(output, window_id);
+            auto snapshot = spread_snapshot(output, window_id, box);
+            o.solving = bool(snapshot);
+            hold_offer = std::move(o);
+            if (snapshot)
+                spread_start(std::move(*snapshot), "hold offer", SOLO_COMPUTE, SOLO_WALL,
+                    [=] (const scottland::spread::result_t& result) { hold_offer_solved(result); });
+        } else hold_offer = std::move(o);
+        LOGI("scottland: ", gesture, " offers ", hold_offer->solo ? "a solo" : "a pair", " of window ", window_id,
+            hold_offer->solo ? "" : " with window " + std::to_string(partner), " (", hold_offer->actors.size(),
+            " windows shown): let go within ", hold_offer->radius, " px to take it, move away to keep dragging");
+    }
+
+    void hold_offer_solved(const scottland::spread::result_t& result)
+    {
+        if (!hold_offer || !hold_offer->active || !hold_offer->solo) return;
+        auto& o = *hold_offer;
+        o.solving = false;
+        o.result = result;
+        for (const auto& m : result.moves) add_offer_actor(o, m.id, m.cx, m.cy, m.scale, o.output);
+        // The solo window itself goes to the center if it is not there (WK35), a widget as its app.
+        if (auto window = wf::toplevel_cast(view_by_id(o.window)))
+        {
+            auto g = window->get_geometry();
+            if (link_of_window(window) || std::abs(g.x + g.width / 2.0 - o.solo_at.x) > 0.25 ||
+                std::abs(g.y + g.height / 2.0 - o.solo_at.y) > 0.25)
+                add_offer_actor(o, o.window, o.solo_at.x, o.solo_at.y, 1.0, o.output);
+        }
+        LOGI("scottland: ", o.gesture, " solo offer shows ", o.actors.size(), " windows");
+        if (o.release_pending) { commit_hold_offer(); return; }
+        hold_offer_ease(1);
+    }
+
+    // Drag motion during an offer. True while it still offers (the drag stays suspended).
+    bool hold_offer_motion(wf::pointf_t pointer)
+    {
+        if (!hold_offer || !hold_offer->active) return false;
+        double away = std::hypot(pointer.x - hold_offer->anchor.x, pointer.y - hold_offer->anchor.y);
+        if (away <= hold_offer->radius) return true;
+        refuse_hold_offer("started to drag");
+        drag->suspend(false);  // the ordinary drag carries on from here
+        return false;
+    }
+
+    void refuse_hold_offer(const char *why)
+    {
+        if (!hold_offer || !hold_offer->active) return;
+        LOGI("scottland: ", hold_offer->gesture, " offer refused (", why, "): every window returns");
+        if (hold_offer->solving && spread_run && spread_run->purpose == "hold offer") spread_cancel();
+        hold_offer->active = false;
+        hold_offer->release_pending = false;
+        hold_offer_abandoned.disconnect();
+        // A card shown as its app goes back to being the card at once: the resumed drag's own
+        // morph (WG22) owns its shape from here; the windows ease back.
+        auto& actors = hold_offer->actors;
+        for (auto it = actors.begin(); it != actors.end();)
+        {
+            if (!it->card) { ++it; continue; }
+            if (auto view = wf::toplevel_cast(view_by_id(it->shown)))
+            {
+                if (auto frame = frame_of(view, false)) { frame->damage(); frame->morph = {}; frame->damage(); }
+                set_drag_layout_offset(view, 0, 0, 1);
+            }
+            it = actors.erase(it);
+        }
+        hold_offer_ease(0);
+    }
+
+    // The owning gesture ended without letting go (libinput cancelled it, or another finger
+    // count took over): refuse the offer and end the drag where the window is, taking nothing.
+    void abandon_hold_offer(const char *why)
+    {
+        if (!hold_offer || !hold_offer->active) return;
+        refuse_hold_offer(why);
+        swipe_moving = false;
+        if (drag->view) { model.drag.cancelled = true; drag->handle_input_released(); }
+    }
+
+    // Remove an offer outright (a new gesture, unload): no easing.
+    void end_hold_offer()
+    {
+        hold_offer_tick.disconnect();
+        hold_offer_abandoned.disconnect();
+        if (!hold_offer) return;
+        if (hold_offer->solving && spread_run && spread_run->purpose == "hold offer") spread_cancel();
+        clear_offer_presentation(*hold_offer);
+        hold_offer.reset();
+    }
+
+    // Let go within the hotspot: the offer is the result. Every window glides from where the
+    // preview draws it to its place, and a widget opens as its app exactly where it was shown.
+    void commit_hold_offer()
+    {
+        if (!hold_offer || !hold_offer->active) return;
+        auto& o = *hold_offer;
+        if (o.solo && o.solving) { o.release_pending = true; return; }  // the solve delivers in milliseconds
+        LOGI("scottland: ", o.gesture, " offer taken: ", o.solo ? "solo" : "pair", " of window ", o.window);
+        auto offer = std::move(o);
+        hold_offer_tick.disconnect();
+        hold_offer_abandoned.disconnect();
+        hold_offer.reset();
+        offer.lifts.clear();  // the pair moves a window joining from another screen there for real
+        // Card morphs end now: the restored app takes their place at the same spot and size.
+        for (const auto& a : offer.actors)
+            if (a.card)
+                if (auto view = wf::toplevel_cast(view_by_id(a.shown)))
+                    if (auto frame = frame_of(view, false)) { frame->damage(); frame->morph = {}; frame->damage(); }
+        restore_without_grow = true;
+        if (!offer.solo)
+        {
+            pair_windows(offer.window, offer.partner, true);  // each pair window glides from its preview
+        } else if (offer.result)
+        {
+            auto window = wf::toplevel_cast(view_by_id(offer.window));
+            if (window && spread_signature(offer.output, offer.window) == offer.signature)
+                commit_solo(offer.window, offer.solo_at, *offer.result);
+            else LOGI("scottland: solo ", offer.window, ": the desktop changed while offered; not applied");
+        }
+        restore_without_grow = false;
+        clear_offer_presentation(offer);
+        refresh_layout_avoidance();
+    }
+
+    // Before any binding or halo acts on a press (which focuses its window), note what had focus,
+    // which device pressed, and count the press (a drag-lock chain must be uninterrupted).
+    wf::signal::connection_t<wf::input_event_signal<wlr_pointer_button_event>> on_press_focus =
+        [=] (wf::input_event_signal<wlr_pointer_button_event> *ev)
+    {
+        if (ev->event->state != WL_POINTER_BUTTON_STATE_PRESSED) return;
+        pressed_focus = focused_app();
+        pressed_device = ev->device;
+        ++press_serial;
+    };
 
     static constexpr double CLICK_SLOP = 6.0;  // a press and release within this is a click, not a move
 
@@ -6167,6 +8118,7 @@ class scottland_plugin_t : public wf::plugin_interface_t,
         model.drag.widget = is_widget(drag->view) ? drag->view->get_id() : 0;
         model.drag.origin = origin_of(drag->view);
         model.drag.origin.pin = pin_at_start;
+        model.drag.start_pin = pin_at_start;
         if (continued)
         {
             auto view = model.drag.origin.view;
@@ -6324,6 +8276,7 @@ class scottland_plugin_t : public wf::plugin_interface_t,
         if (!frame)
         {
             end_morph();
+            update_note_visuals();
             return false;
         }
 
@@ -6369,6 +8322,7 @@ class scottland_plugin_t : public wf::plugin_interface_t,
         if (!model.drag.morph->toward && (drag->view != dragged) && !model.drag.morph->shape.running() && !model.drag.morph->fade.running())
         {
             end_morph();  // a cancelled drag finished morphing back
+            update_note_visuals();
             return false;
         }
 
@@ -6431,6 +8385,7 @@ class scottland_plugin_t : public wf::plugin_interface_t,
         if (drag->view == dragged && drag->current_output)
             update_rail_drag(dragged, drag->current_output);
         dragged->damage();  // through the drag's own transform, so it repaints with the pointer still
+        update_note_visuals();
         return true;
     }
 
@@ -6868,6 +8823,7 @@ class scottland_plugin_t : public wf::plugin_interface_t,
             announce_widgets();
         }
 
+        update_note_visuals();
         return active;
     }
 
@@ -6917,11 +8873,53 @@ class scottland_plugin_t : public wf::plugin_interface_t,
     {
         if (ev->mode == wf::input_event_processing_mode_t::IGNORE) return;
         if ((ev->event->keycode == KEY_ESC) && (ev->event->state == WL_KEYBOARD_KEY_STATE_PRESSED) &&
+            middle_pending && middle_hold_armed)
+        {
+            middle_hold_armed = false;
+            middle_hold_timer.disconnect();
+            cancel_hold_ring(false);
+            middle_pending = false;
+            middle_consumed = true; // swallow the owning release; do not replay a cancelled hold
+            ev->mode = wf::input_event_processing_mode_t::IGNORE;
+            return;
+        }
+        if ((ev->event->keycode == KEY_ESC) && (ev->event->state == WL_KEYBOARD_KEY_STATE_PRESSED) &&
+            mouse_middle_pending && mouse_middle_hold_armed)
+        {
+            mouse_middle_hold_armed = false;
+            mouse_middle_hold_timer.disconnect();
+            cancel_hold_ring(false);
+            mouse_middle_pending = false;
+            mouse_middle_consumed = true; // swallow the owning release; do not replay a cancelled hold
+            ev->mode = wf::input_event_processing_mode_t::IGNORE;
+            return;
+        }
+        if ((ev->event->keycode == KEY_ESC) && (ev->event->state == WL_KEYBOARD_KEY_STATE_PRESSED) &&
+            tablet_middle_pending && tablet_middle_hold_armed)
+        {
+            tablet_middle_hold_armed = false;
+            tablet_middle_hold_timer.disconnect();
+            cancel_hold_ring(false);
+            tablet_middle_pending = false;
+            tablet_middle_consumed = true; // retain the capture until the owning tablet release
+            ev->mode = wf::input_event_processing_mode_t::IGNORE;
+            return;
+        }
+        if ((ev->event->keycode == KEY_ESC) && (ev->event->state == WL_KEYBOARD_KEY_STATE_PRESSED) &&
+            !drag->view && (touchpad_hold || resting_hold))
+        {
+            // A three-finger hold that has not fired yet has no drag; Esc cancels it all the same.
+            LOGI("scottland: Esc cancels a pending three-finger hold");
+            cancel_touchpad_hold();
+            ev->mode = wf::input_event_processing_mode_t::IGNORE;
+            return;
+        }
+        if ((ev->event->keycode == KEY_ESC) && (ev->event->state == WL_KEYBOARD_KEY_STATE_PRESSED) &&
             drag->view && !model.drag.cancelled)
         {
             model.drag.cancelled = true;
             ev->mode = wf::input_event_processing_mode_t::IGNORE;  // the app under it doesn't get it
-            drag->handle_input_released();
+            drag->handle_input_released(true, !tablet_middle_dragging);
         }
     };
 
@@ -7157,6 +9155,7 @@ class scottland_plugin_t : public wf::plugin_interface_t,
         }
 
         if (settled) refresh_layout_avoidance();
+        update_note_visuals();
         return !glides.empty();
     }
 
@@ -7165,6 +9164,9 @@ class scottland_plugin_t : public wf::plugin_interface_t,
     {
         auto view   = drag->view;
         auto output = drag->current_output;
+        wf::pointf_t at{double(ev->current_position.x), double(ev->current_position.y)};
+        if (hold_offer_motion(at)) return;  // a fired hold is offering: the drag is suspended
+        drag_hold_motion(at);               // a pending hold: the drag shows as ever (L8)
         refresh_layout_avoidance();
         note_drag_start();
         drag_velocity.add(now_msec(), ev->current_position.x, ev->current_position.y);
@@ -7292,13 +9294,42 @@ class scottland_plugin_t : public wf::plugin_interface_t,
         [=] (wf::move_drag::drag_done_signal *ev)
     {
         // The dropped geometry is final; drag->view may still point at the view here.
-        // What you saw while dragging is what you get: right at a jump in scale (the drag keeps
-        // its size there until the other one agrees, see on_drag_motion) the drop can land where
-        // the zone says the other size. Then keep the size shown, and nudge the window sideways
-        // by the least distance that puts its center where that size belongs.
+        // At a scale jump, release keeps the drop position and lets the size settle to the
+        // drop zone's natural value instead of nudging the window to preserve the shown scale.
         auto main = ev->main_view;
         swipe_moving = false;  // whatever ended it (a button release can end a swipe drag)
+        // A completed tap (not Esc) may start a drag-lock or double-click hold on the same window.
+        if (drag_hold && !model.drag.cancelled)
+            last_click = {drag_hold->window, drag_hold->partner, now_msec(), press_serial};
+        disarm_drag_hold(model.drag.cancelled ? "cancelled before the hold delay" : "let go before the hold delay, a click");
+        bool offer_taken = false;
+        if (hold_offer && hold_offer->active)
+        {
+            // Released within the hotspot (leaving it refuses the offer and resumes the drag):
+            // nothing drops, the offer commits. Esc refuses it and cancels the drag.
+            if (model.drag.cancelled) refuse_hold_offer("Esc");
+            else { model.drag.held = true; offer_taken = true; }
+        }
         reconcile_rail_slides();  // a widget held in place by the grab may go now
+        if (model.drag.held)
+        {
+            // A hold form (WK35/WK36): the window never moved and nothing drops. Its scale pin
+            // is the one it had (the drag start cleared it); solo or pair follow.
+            model.drag.held = false;
+            model.drag.input_override.reset();
+            cancel_rail_drag();
+            end_morph();  // no widget shape survives a hold (the drag never moved)
+            if (main && main->is_mapped() && !is_widget(main))
+                pin_scale(main, held_drag_pin(main));
+            release_above();
+            model.drag.last_drop = {};
+            model.drag.widget = 0;
+            model.drag.started = false;
+            retry_widget_arrivals();
+            publish_model();
+            if (offer_taken) commit_hold_offer();
+            return;
+        }
         if (model.drag.cancelled)
         {
             model.drag.cancelled = false;
@@ -7355,33 +9386,14 @@ class scottland_plugin_t : public wf::plugin_interface_t,
         if (main && main->is_mapped() && main->get_output() && !main->pending_fullscreen() && !is_widget(main) &&
             !widget_shaped.value_or(false))
         {
-            auto geometry = main->get_geometry();
-            double screen = main->get_output()->get_relative_geometry().width;
-            double center = geometry.x + geometry.width / 2.0;
             if (shift_held())
             {
                 pin_scale(main, model.drag.target);  // dropped with Shift held (L31)
-            } else if (std::abs(place_at(main->get_output(), center, screen).scale - model.drag.target) > JUMP)
-            {
-                for (int d = 1; d <= 400; d++)
-                {
-                    int found = 0;
-                    for (int sign : {-1, 1})
-                    {
-                        if (std::abs(place_at(main->get_output(), center + sign * d, screen).scale - model.drag.target) <= 0.003)
-                        {
-                            found = sign;
-                            break;
-                        }
-                    }
-
-                    if (found)
-                    {
-                        move_window(main, geometry.x + found * d, geometry.y);
-                        break;
-                    }
-                }
             }
+            // Stay-still behavior keeps the window exactly where the user let go. If the drop
+            // position's natural scale differs from the scale shown while dragging, the size
+            // follows the drop position instead of nudging the window to match its shown size;
+            // `set_scale` below animates that change (L10).
         }
 
         for (auto& dragged : ev->all_views)
@@ -7449,10 +9461,13 @@ class scottland_plugin_t : public wf::plugin_interface_t,
     wf::signal::connection_t<wf::scene::root_node_update_signal> on_scene_structure =
         [=] (wf::scene::root_node_update_signal *ev)
     {
-        // Without avoidance there are no offsets to keep honest.
-        if (!window_keys.active && !window_avoidance_always && !hint_avoidance_always) return;
         if (ev->flags & (wf::scene::update_flag::CHILDREN_LIST | wf::scene::update_flag::ENABLED))
-            refresh_layout_avoidance();
+        {
+            update_note_visuals(true);
+            // Without avoidance there are no offsets to keep honest.
+            if (window_keys.active || window_avoidance_always || hint_avoidance_always)
+                refresh_layout_avoidance();
+        }
     };
 
     wf::signal::connection_t<wf::view_mapped_signal> on_mapped = [=] (wf::view_mapped_signal *ev)
@@ -7460,6 +9475,8 @@ class scottland_plugin_t : public wf::plugin_interface_t,
         if (auto toplevel = wf::toplevel_cast(ev->view))
         {
             observe_view(toplevel);
+            if (!bind_pending_activation_on_map(toplevel))
+                bind_pending_by_process(toplevel);
             if (!model.widgets.empty())
             {
                 adopt_widget(toplevel);
@@ -7469,6 +9486,7 @@ class scottland_plugin_t : public wf::plugin_interface_t,
         apply(ev->view);
         hint_registration.run_once([=] () { refresh_layout_avoidance(); });
         idle_focus.run_once([=] () { update_focus(); });
+        update_note_visuals();
     };
 
     wf::signal::connection_t<wf::view_geometry_changed_signal> on_geometry =
@@ -7502,6 +9520,7 @@ class scottland_plugin_t : public wf::plugin_interface_t,
         apply(ev->view);
         publish_model();
         refresh_layout_avoidance();
+        update_note_visuals();
     };
 
     wf::signal::connection_t<wf::view_set_output_signal> on_output = [=] (wf::view_set_output_signal *ev)
@@ -7509,6 +9528,7 @@ class scottland_plugin_t : public wf::plugin_interface_t,
         index_spread_view(wf::toplevel_cast(ev->view));
         apply(ev->view);
         refresh_layout_avoidance();
+        update_note_visuals();
     };
 
     wf::signal::connection_t<wf::view_moved_to_wset_signal> on_view_moved_to_wset =
@@ -7593,6 +9613,8 @@ class scottland_plugin_t : public wf::plugin_interface_t,
             auto cursor_view = wf::get_core().get_cursor_focus_view();
             reply["cursor_view"] = cursor_view ? (int64_t)cursor_view->get_id() : (int64_t)-1;
         }
+        const bool capture_geometry = data.has_member("capture_geometry") &&
+            data["capture_geometry"].is_bool() && data["capture_geometry"].as_bool();
         for (auto& any_view : wf::get_core().get_all_views())
         {
             auto view = wf::toplevel_cast(any_view);
@@ -7609,16 +9631,41 @@ class scottland_plugin_t : public wf::plugin_interface_t,
             entry["widget"] = is_widget(view);
             auto link = link_of_window(view);
             entry["widgetized"] = link && !link->previewing();
+            if (getenv("SCOTTLAND_TEST_MODEL")) entry["parented"] = bool(view->parent);
             entry["preview"] = (link && link->previewing()) || (link_of_widget(view) && link_of_widget(view)->previewing());
             entry["hidden"] = !view->get_root_node()->is_enabled();
+            if (capture_geometry)
+            {
+                auto output = view->get_output();
+                entry["output"] = wf::json_t{};
+                if (output) entry["output"] = output_name(output);
+                entry["rect"] = wf::json_t{};
+                if (output && !entry["hidden"].as_bool())
+                {
+                    auto geometry = view->get_geometry();
+                    auto shown = frame_of(view, false) ? scene_rectangle(view, output) :
+                        scottland::rectf_t{float(geometry.x), float(geometry.y),
+                            float(geometry.x + geometry.width), float(geometry.y + geometry.height)};
+                    auto origin = wf::origin(output->get_layout_geometry());
+                    entry["rect"]["x"] = shown.x1 + origin.x;
+                    entry["rect"]["y"] = shown.y1 + origin.y;
+                    entry["rect"]["width"] = shown.width();
+                    entry["rect"]["height"] = shown.height();
+                }
+            }
             entry["zone"]  = zone_name(placement.zone);
             entry["scale"] = placement.scale;
             auto transformer = view->get_transformed_node()->get_transformer<
                 wf::scene::view_2d_transformer_t>(TRANSFORMER);
             entry["applied_scale"] = transformer ? transformer->scale_x : 1.0;
-            entry["opacity"] = transformer ? transformer->get_alpha() : 1.0;
+            auto fullscreen_filter = fullscreen_filter_visuals.find(view->get_id());
+            entry["opacity"] = transformer ? transformer->get_alpha() :
+                (fullscreen_filter != fullscreen_filter_visuals.end() ?
+                    fullscreen_filter->second.opacity->get_alpha() : 1.0);
             // Where it's going, as the desktop model publishes it, not a step of an animation.
             auto state = model.windows.find(view->get_id());
+            entry["opacity_override"] = state != model.windows.end() ?
+                opacity_override_name(state->second.opacity_override) : "none";
             entry["target_scale"] = state != model.windows.end() ? state->second.scale : 1.0;
             if (auto frame = frame_of(view, false))
             {
@@ -7732,7 +9779,162 @@ class scottland_plugin_t : public wf::plugin_interface_t,
         return wf::ipc::json_ok();
     };
 
+    /** IPC scottland/transparency {action: toggle|status, window?}: toggles the active
+     *  keyboard-focused toplevel atomically; status may name any mapped toplevel. */
+    wf::ipc::method_callback transparency = [=] (wf::json_t data) -> wf::json_t
+    {
+        if (!data.has_member("action") || !data["action"].is_string())
+        {
+            return wf::ipc::json_error("transparency needs string \"action\" (toggle or status)");
+        }
+
+        auto action = data["action"].as_string();
+        wayfire_toplevel_view view;
+        if (action == "toggle")
+        {
+            if (data.has_member("window"))
+            {
+                return wf::ipc::json_error("transparency toggle always targets the focused window");
+            }
+
+            view = wf::toplevel_cast(wf::get_core().seat->get_active_view());
+            if (!view || !view->is_mapped())
+            {
+                return wf::ipc::json_error("no focused window");
+            }
+        } else if (action == "status")
+        {
+            if (data.has_member("window"))
+            {
+                if (!data["window"].is_int64() || data["window"].as_int64() <= 0)
+                {
+                    return wf::ipc::json_error("transparency status needs a positive integer \"window\"");
+                }
+
+                view = view_by_id((uint64_t)data["window"].as_int64());
+                if (!view || !view->is_mapped())
+                {
+                    return wf::ipc::json_error("no such window");
+                }
+            } else
+            {
+                view = wf::toplevel_cast(wf::get_core().seat->get_active_view());
+                if (!view || !view->is_mapped())
+                {
+                    return wf::ipc::json_error("no focused window");
+                }
+            }
+
+            auto state = model.windows.find(view->get_id());
+            auto reply = wf::ipc::json_ok();
+            reply["window"] = (int64_t)view->get_id();
+            reply["override"] = opacity_override_name(state == model.windows.end() ?
+                opacity_override_t::none : state->second.opacity_override);
+            return reply;
+        } else
+        {
+            return wf::ipc::json_error("transparency action must be toggle or status");
+        }
+
+        observe_view(view);
+        auto& state = model.windows[view->get_id()];
+        // A transparency toggle is a later user manipulation: end pairing's one-time opaque hold.
+        state.paired_placement.reset();
+        if (state.opacity_override == opacity_override_t::none)
+        {
+            // The frame target is the value already being eased toward, so a toggle during an
+            // animation samples the shown mode once instead of chasing its changing alpha.
+            double shown_opacity = 1.0;
+            if (!view->pending_fullscreen())
+            {
+                if (auto frame = frame_of(view, false))
+                {
+                    shown_opacity = frame->opacity_target;
+                }
+            }
+            state.opacity_override = shown_opacity < 1.0 ? opacity_override_t::opaque :
+                opacity_override_t::translucent;
+        } else
+        {
+            state.opacity_override = opacity_override_t::none;
+        }
+
+        apply_opacity(view);
+        publish_model();
+        auto reply = wf::ipc::json_ok();
+        reply["window"] = (int64_t)view->get_id();
+        reply["override"] = opacity_override_name(state.opacity_override);
+        return reply;
+    };
+
     wf::shared_data::ref_ptr_t<wf::ipc::method_repository_t> ipc_repo;
+
+    wf::ipc::method_callback input_devices = [] (wf::json_t) -> wf::json_t
+    {
+        wf::json_t devices = wf::json_t::array();
+        for (auto& device : wf::get_core().get_input_devices())
+        {
+            if (!device) continue;
+            auto handle = device->get_wlr_handle();
+            const auto kind = input_device_kind(handle);
+            if (kind.empty()) continue;
+            wf::json_t entry;
+            entry["kind"] = kind;
+            entry["name"] = (handle && handle->name) ? handle->name : "";
+            devices.append(std::move(entry));
+        }
+        wf::json_t reply;
+        reply["devices"] = std::move(devices);
+        return reply;
+    };
+
+    wf::ipc::method_callback input_device = [] (wf::json_t data) -> wf::json_t
+    {
+        if (!data.is_object() || !data.has_member("kind") || !data["kind"].is_string() ||
+            !data.has_member("name") || !data["name"].is_string() ||
+            !data.has_member("enabled") || !data["enabled"].is_bool() ||
+            (data.has_member("missing_ok") && !data["missing_ok"].is_bool()))
+        {
+            return wf::ipc::json_error("input-device needs string kind/name and boolean enabled/missing_ok fields");
+        }
+
+        const std::string kind = data["kind"].as_string();
+        const std::string name = data["name"].as_string();
+        const bool enabled = data["enabled"].as_bool();
+        const bool missing_ok = data.has_member("missing_ok") && data["missing_ok"].as_bool();
+        if ((kind != "touchpad" && kind != "touchscreen") || !valid_input_device_name(name))
+        {
+            return wf::ipc::json_error("invalid input device kind or name");
+        }
+
+        for (auto& device : wf::get_core().get_input_devices())
+        {
+            if (!device) continue;
+            auto handle = device->get_wlr_handle();
+            if (!handle || !handle->name || std::string(handle->name) != name ||
+                !input_device_matches_kind(kind, handle))
+            {
+                continue;
+            }
+
+            if (!set_input_device_enabled(*device, enabled))
+            {
+                return wf::ipc::json_error(std::string("compositor refused to ") +
+                    (enabled ? "enable " : "disable ") + kind + " device " + name);
+            }
+            wf::json_t reply;
+            reply["present"] = true;
+            return reply;
+        }
+
+        if (missing_ok)
+        {
+            wf::json_t reply;
+            reply["present"] = false;
+            return reply;
+        }
+        return wf::ipc::json_error("input device is no longer present");
+    };
 
     wf::ipc::method_callback send_key = [] (wf::json_t data) -> wf::json_t
     {
@@ -7771,6 +9973,60 @@ class scottland_plugin_t : public wf::plugin_interface_t,
             inject_key(seat, keyboard, *key, mask, false);
         }
 
+        return wf::ipc::json_ok();
+    };
+
+    // Run a configured compositor binding through its repository. This bypasses surface key
+    // layers and does not synthesize input for the list-picker surface. For window actions, the
+    // caller supplies the app window captured before the picker opened.
+    wf::ipc::method_callback run_binding = [=] (wf::json_t data) -> wf::json_t
+    {
+        if (!data.has_member("key") || !data["key"].is_string())
+        {
+            return wf::ipc::json_error("run-binding needs a string \"key\"");
+        }
+
+        auto seat = wf::get_core().get_current_seat();
+        auto keyboard = wlr_seat_get_keyboard(seat);
+        if (!keyboard || !keyboard->keymap)
+        {
+            return wf::ipc::json_error("no keyboard on the seat");
+        }
+
+        auto key = evdev_keycode(keyboard->keymap, data["key"].as_string());
+        if (!key)
+        {
+            wf::json_t reply;
+            reply["result"] = "not-runnable";
+            return reply;
+        }
+
+        uint64_t target = 0;
+        if (data.has_member("target"))
+        {
+            if (!data["target"].is_int64() || data["target"].as_int64() <= 0)
+            {
+                return wf::ipc::json_error("run-binding target must be a positive window id");
+            }
+            target = static_cast<uint64_t>(data["target"].as_int64());
+            auto found = model.windows.find(target);
+            std::shared_ptr<wf::view_interface_t> view;
+            if (found != model.windows.end()) view = found->second.view.lock();
+            if (found == model.windows.end() || !view || !view->is_mapped() || !found->second.focused)
+            {
+                return wf::ipc::json_error("this shortcut's target window is no longer focused");
+            }
+        }
+
+        std::string mods = data.has_member("mods") && data["mods"].is_string() ?
+            data["mods"].as_string() : "";
+        wf::keybinding_t binding{modifier_mask(keyboard->keymap, mods), *key};
+        if (!wf::get_core().bindings->handle_key(binding, 0))
+        {
+            wf::json_t reply;
+            reply["result"] = "not-runnable";
+            return reply;
+        }
         return wf::ipc::json_ok();
     };
 
@@ -7970,6 +10226,7 @@ class scottland_plugin_t : public wf::plugin_interface_t,
         signal(SIGQUIT, SIG_DFL);
         // Compile the shared blend shader during plugin startup, before any input-driven morph.
         wf::gles::run_in_context_if_gles([] { scottland::widget_morph_renderer().prepare(); });
+        wf::gles::run_in_context_if_gles([] { scottland::windowing::prepare_hint_gl(); });
         key_layers.init();  // before raw-key consumers: claims override release bindings/remaps
         session_state.init();
         if (getenv("SCOTTLAND_TEST_MODEL"))
@@ -7988,7 +10245,11 @@ class scottland_plugin_t : public wf::plugin_interface_t,
             model.version = std::strtoull(version, nullptr, 10);
         }
         ipc_repo->register_method("scottland/send-key", send_key);
+        ipc_repo->register_method("scottland/run-binding", run_binding);
         ipc_repo->register_method("scottland/layout-state", layout_state);
+        ipc_repo->register_method("scottland/transparency", transparency);
+        ipc_repo->register_method("scottland/input-devices", input_devices);
+        ipc_repo->register_method("scottland/input-device", input_device);
         wf::get_core().connect(&on_axis);
         wf::get_core().connect(&on_initial_app_id);
         wf::get_core().connect(&on_forget_app_id);
@@ -8013,9 +10274,11 @@ class scottland_plugin_t : public wf::plugin_interface_t,
         wf::get_core().connect(&on_swipe_end);
         wf::get_core().connect(&on_hold_begin);
         wf::get_core().connect(&on_hold_end);
-        wf::get_core().connect(&on_touchpad_button);
-        wf::get_core().connect(&on_mouse_middle_button);
-        wf::get_core().connect(&on_mouse_middle_device_removed);
+        wf::get_core().connect(&on_press_focus);
+        wf::get_core().connect(&on_middle_button);
+        wf::get_core().connect(&on_tablet_middle_button);
+        wf::get_core().connect(&on_tablet_middle_button_post);
+        wf::get_core().connect(&on_middle_device_removed);
         wf::get_core().connect(&on_touch_down_capture);
         wf::get_core().connect(&on_touch_motion_capture);
         wf::get_core().connect(&on_touch_up_capture);
@@ -8028,10 +10291,16 @@ class scottland_plugin_t : public wf::plugin_interface_t,
         ipc_repo->register_method("scottland/widgets", widgets_state);
         ipc_repo->register_method("scottland/desktop-model", desktop_state);
         ipc_repo->register_method("scottland/subscribe", subscribe_model);
+        ipc_repo->register_method("scottland/notes", notes_method);
+        ipc_repo->register_method("scottland/provenance-declare", [=] (wf::json_t data)
+        {
+            return declare_provenance(std::move(data));
+        });
         if (getenv("SCOTTLAND_TEST_MODEL") && std::string(getenv("SCOTTLAND_TEST_MODEL")) == "1")
         {
             ipc_repo->register_method("scottland/audit-model", audit_model);
             ipc_repo->register_method("scottland/test-screen-identities", test_screen_identities);
+            ipc_repo->register_method("scottland/test-hit-target", test_hit_target);
         }
         wf::get_core().connect(&on_title);
         wf::get_core().connect(&on_app_id);
@@ -8039,6 +10308,7 @@ class scottland_plugin_t : public wf::plugin_interface_t,
         ipc_repo->register_method("scottland/widget-action", widget_action);
         ipc_repo->register_method("scottland/widget-mode", widget_mode_ipc);
         ipc_repo->register_method("scottland/present", present_method);
+        ipc_repo->register_method("scottland/release-options", release_options_method);
         ipc_repo->register_method("scottland/widget-traits", widget_traits);
         ipc_repo->register_method("scottland/attention", attention_method);
         wf::get_core().tx_manager->connect(&on_new_transaction);
@@ -8073,6 +10343,7 @@ class scottland_plugin_t : public wf::plugin_interface_t,
         installing_model = false;
         announce_widgets();  // a widget service that outlived a reload catches up
         wf::get_core().connect(&on_motion_abs);
+        wf::get_core().connect(&on_tablet_axis);
         wf::get_core().connect(&on_button);
         wf::get_core().bindings->add_button(move_button, &on_move);
         wf::get_core().bindings->add_button(move_shift_button, &on_move_shift);
@@ -8098,7 +10369,7 @@ class scottland_plugin_t : public wf::plugin_interface_t,
         unfocused_edge_tone_dark.set_callback([=] { load_color_scheme(); });
         unfocused_edge_strength.set_callback([=] { load_color_scheme(); });
         goo_dye_density.set_callback([=] { load_color_scheme(); });
-        window_mode_tint.set_callback([=] { load_color_scheme(); refresh_layout_avoidance(); });
+        window_mode_tint.set_callback([=] { refresh_layout_avoidance(); });
         hint_background_opacity.set_callback([=] { refresh_layout_avoidance(); });
         auto avoidance_setting_changed = [=] {
             declutter_signature.clear();
@@ -8127,19 +10398,29 @@ class scottland_plugin_t : public wf::plugin_interface_t,
                 else model.goo_outputs.erase(output);
                 publish_model();
             },
-            [this](wf::output_t *) { apply_all(); });
+            [this](wf::output_t *) { apply_all(); update_note_visuals(); });
         refresh_layout_avoidance();
+        update_note_visuals();
+        wf::get_core().connect(&on_input_device_added);
+        wf::get_core().connect(&on_input_config_reloaded);
         LOGI("scottland: plugin loaded");
     }
 
     void fini() override
     {
+        if (middle_hold_armed || mouse_middle_hold_armed || tablet_middle_hold_armed) cancel_hold_ring(false);
+        middle_hold_armed = false;
+        mouse_middle_hold_armed = tablet_middle_hold_armed = false;
+        middle_hold_timer.disconnect();
+        mouse_middle_hold_timer.disconnect();
+        tablet_middle_hold_timer.disconnect();
         fini_spread();  // first: the drop that releasing the drag causes must not accept an offer
         drag->handle_input_released();
         wf::get_core().bindings->rem_binding(&on_move);
         wf::get_core().bindings->rem_binding(&on_move_shift);
         bool reloading = access(runtime_file(".reloading").c_str(), F_OK) == 0;
         installing_model = reloading;  // teardown is also part of the atomic handover
+        clear_note_overlays();
         widget_peek_tick.disconnect();
         goo.stop();
         fini_window_keys();
@@ -8148,9 +10429,15 @@ class scottland_plugin_t : public wf::plugin_interface_t,
 
         fini_output_tracking();
         ipc_repo->unregister_method("scottland/send-key");
+        ipc_repo->unregister_method("scottland/run-binding");
         ipc_repo->unregister_method("scottland/layout-state");
+        ipc_repo->unregister_method("scottland/transparency");
+        ipc_repo->unregister_method("scottland/input-devices");
+        ipc_repo->unregister_method("scottland/input-device");
         on_minimize_edge.disconnect();
         on_minimize_device_removed.disconnect();
+        on_input_device_added.disconnect();
+        on_input_config_reloaded.disconnect();
         shortcuts.fini();
         on_axis.disconnect();
         on_initial_app_id.disconnect();
@@ -8164,7 +10451,7 @@ class scottland_plugin_t : public wf::plugin_interface_t,
         on_unmapped.disconnect();
         idle_focus.disconnect();
         on_motion.disconnect();
-        swipe_end();
+        swipe_end(swipe_device, false);
         on_swipe_begin.disconnect();
         on_cancel_key.disconnect();
         glide_tick.disconnect();
@@ -8187,12 +10474,17 @@ class scottland_plugin_t : public wf::plugin_interface_t,
         on_swipe_end.disconnect();
         on_hold_begin.disconnect();
         on_hold_end.disconnect();
+        on_press_focus.disconnect();
+        drag_hold.reset(); drag_hold_timer.disconnect();
+        end_hold_offer();
+        resting_hold.reset(); resting_hold_expiry.disconnect();
         cancel_touchpad_hold();
         test_touchpad.reset();
         ipc_repo->unregister_method("scottland/test-touchpad");
-        on_touchpad_button.disconnect();
-        on_mouse_middle_button.disconnect();
-        on_mouse_middle_device_removed.disconnect();
+        on_middle_button.disconnect();
+        on_tablet_middle_button.disconnect();
+        on_tablet_middle_button_post.disconnect();
+        on_middle_device_removed.disconnect();
         on_touch_down.disconnect();
         on_touch_down_capture.disconnect();
         on_touch_motion_capture.disconnect();
@@ -8203,9 +10495,12 @@ class scottland_plugin_t : public wf::plugin_interface_t,
         momentum.disconnect();
         touch_pointer.reset();
         ipc_repo->unregister_method("scottland/test-input");
+        ipc_repo->unregister_method("scottland/test-hit-target");
         ipc_repo->unregister_method("scottland/widgets");
         ipc_repo->unregister_method("scottland/desktop-model");
         ipc_repo->unregister_method("scottland/subscribe");
+        ipc_repo->unregister_method("scottland/notes");
+        ipc_repo->unregister_method("scottland/provenance-declare");
         ipc_repo->unregister_method("scottland/audit-model");
         on_title.disconnect();
         on_app_id.disconnect();
@@ -8214,6 +10509,7 @@ class scottland_plugin_t : public wf::plugin_interface_t,
         ipc_repo->unregister_method("scottland/widget-action");
         ipc_repo->unregister_method("scottland/widget-mode");
         ipc_repo->unregister_method("scottland/present");
+        ipc_repo->unregister_method("scottland/release-options");
         ipc_repo->unregister_method("scottland/widget-traits");
         ipc_repo->unregister_method("scottland/attention");
         wf::get_core().bindings->rem_binding(&on_minimize_key);
@@ -8224,6 +10520,12 @@ class scottland_plugin_t : public wf::plugin_interface_t,
         on_focus_request.disconnect();
         on_new_transaction.disconnect();
         on_activate.disconnect();
+        provenance_expiration.disconnect();
+        for (const auto& entry : provenance_tokens_expire_at)
+            destroy_activation_token(entry.first);
+        pending_provenance.clear();
+        provenance_tokens_expire_at.clear();
+        pending_activation_surfaces.clear();
         // Unloading gives every app its window back. A reload (scottland-reload marks it) hands the
         // widgets over instead: they stay, their windows stay hidden, and the new plugin takes
         // the links from a file (WG5).
@@ -8265,6 +10567,8 @@ class scottland_plugin_t : public wf::plugin_interface_t,
             auto snapshot = model_snapshot("desktop");
             snapshot["version"] = (int64_t)model.version;
             snapshot["links"] = handover;
+            snapshot["notes"] = notes_windows_snapshot();
+            snapshot["next_note_id"] = model.next_note_id;
             auto path = runtime_file(".widget-handover.json");
             std::ofstream out(path + ".tmp");
             out << snapshot.serialize();
@@ -8293,6 +10597,7 @@ class scottland_plugin_t : public wf::plugin_interface_t,
         end_due_processes(true);
         ending_timer.disconnect();
         on_motion_abs.disconnect();
+        on_tablet_axis.disconnect();
         on_button.disconnect();
         on_drag_output.disconnect();
         on_drag_motion.disconnect();
@@ -8303,8 +10608,13 @@ class scottland_plugin_t : public wf::plugin_interface_t,
         {
             view->get_transformed_node()->rem_transformer(TRANSFORMER);
         }
+        for (auto& [id, visual] : fullscreen_filter_visuals)
+            if (auto view = visual.view.lock())
+                view->get_transformed_node()->rem_transformer("scottland-filter-fullscreen");
+        fullscreen_filter_visuals.clear();
 
         scottland::gl_programs().release();
+        scottland::windowing::release_window_tint_gl();
         scottland::windowing::release_hint_gl();
         fini_widget_spawn();
         fini_hint_palette_watch();

@@ -156,7 +156,8 @@ hl = setmetatable({
                   (opts["repeat"] or opts.repeating) and "1" or "0",
                   opts.release and "1" or "0", opts.locked and "1" or "0",
                   opts.mouse and "1" or "0", signature, option_signature(opts),
-                  from_user_omarchy_plugin() and "1" or "0", opts.ignore_mods and "1" or "0" }
+                  from_user_omarchy_plugin() and "1" or "0", opts.ignore_mods and "1" or "0",
+                  opts.non_consuming and "1" or "0" }
     if not binds[id] then order[#order + 1] = id end
     binds[id] = row
     return noop
@@ -246,17 +247,14 @@ if baseline then
   _G.omarchy_default_bindings = true
   local ok, err = pcall(function()
     real_require("default.hypr.helpers")
-    local loaded = 0
-    for _, module in ipairs({ "media", "clipboard", "tiling", "utilities", "voxtype", "applications" }) do
-      local path = root .. "/default/hypr/bindings/" .. module .. ".lua"
-      local file = io.open(path, "r")
-      if file then
-        file:close()
-        real_require("default.hypr.bindings." .. module)
-        loaded = loaded + 1
-      end
-    end
-    if loaded == 0 then error("no shipped binding modules found under " .. root) end
+    -- Audit every conditional shortcut too. The live config checks which commands are installed;
+    -- the default inventory is the full shipped set, independent of this machine's installed apps.
+    -- The audit has no running compositor; report empty runtime state to setup modules that inspect it.
+    hl.get_workspace = function() return nil end
+    hl.get_active_monitor = function() return nil end
+    hl.get_workspace_windows = function() return {} end
+    o.cmd_present = function() return true end
+    real_require("default.hypr.omarchy")
   end)
   if not ok then
     io.stderr:write("baseline scan failed: " .. tostring(err) .. "\n")
@@ -339,6 +337,41 @@ TRANSLATED_HYPRLAND = re.compile(r"\s*omarchy-hyprland-monitor-clamshell\s*")
 
 def hyprland_only(command):
     return bool(HYPRLAND_ONLY.search(command)) and not TRANSLATED_HYPRLAND.fullmatch(command)
+
+# Omarchy's shell-level global shortcut API has no Wayfire equivalent. Use the same command
+# fallbacks Omarchy's helper defines for those actions so the shell still performs them in Scottland.
+OMARCHY_GLOBAL_ACTION = re.compile(
+    r'''^hl\.dsp\.global\(\s*["']omarchy:([A-Za-z]+)\.([A-Za-z0-9_.:-]+)["']\s*\)$'''
+)
+
+
+def omarchy_global_command(action):
+    match = OMARCHY_GLOBAL_ACTION.fullmatch(action)
+    if not match:
+        return None
+
+    kind, target = match.groups()
+    if kind == "menu" and re.fullmatch(r"[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*", target):
+        return f"omarchy-menu toggle {shlex.quote(target)}"
+    if kind == "panel" and re.fullmatch(r"[A-Za-z0-9_.-]+", target):
+        return f"omarchy-shell shell toggle {shlex.quote(target)}"
+    if kind == "panelAt":
+        panel = re.fullmatch(r"(?:(left|center|right):)?([1-9][0-9]*)", target)
+        if panel:
+            section, index = panel.groups()
+            return f"omarchy-shell -q shell togglePanelAt {section or 'right'} {index}"
+    if kind == "audio" and target in {"raise", "lower", "mute-toggle"}:
+        return f"omarchy-audio-output-volume {target}"
+    if kind == "brightness":
+        brightness = {"raise": "+5%", "lower": "5%-"}.get(target)
+        return f"omarchy-brightness-display {brightness}" if brightness else None
+    if kind == "ipc":
+        ipc_target, separator, method = target.partition(".")
+        if (separator and re.fullmatch(r"[A-Za-z0-9_-]+", ipc_target) and
+                re.fullmatch(r"[A-Za-z0-9_.-]+", method)):
+            return f"omarchy-shell {shlex.quote(ipc_target)} {shlex.quote(method)}"
+    return None
+
 
 # Hyprland dispatchers with a Wayfire equivalent: expression prefix -> (section, option)
 DISPATCHERS = {
@@ -447,11 +480,11 @@ def parse_scan_rows(output):
     for line in output.splitlines():
         if line.startswith("@"):
             continue
-        fields = (line.split("\t") + [""] * 12)[:12]
-        mods, key, description, kind, arg, repeat, release, locked, mouse, function, options, _plugin = fields
-        rows.append({"identity": scan_identity(mods, key),
+        fields = (line.split("\t") + [""] * 14)[:14]
+        mods, key, description, kind, arg, repeat, release, locked, mouse, function, options, _plugin, _ignore_mods, non_consuming = fields
+        rows.append({"identity": scan_identity(mods, key), "description": description,
                      "signature": (kind, arg, repeat, release, locked, mouse, function, options),
-                     "user_plugin": fields[11] == "1"})
+                     "user_plugin": fields[11] == "1", "non_consuming": non_consuming == "1"})
     return rows
 
 
@@ -839,6 +872,97 @@ def read_report_fragment(fragment):
                      "order": len(REPORT_GROUP_ORDER) + 1}]
 
 
+def report_fragment_paths():
+    hooks = Path(os.environ.get("SCOTTLAND_HOOKS", "/usr/lib/scottland"))
+    config = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
+    directories = (hooks / "override-report.d", config / "scottland" / "override-report.d")
+    return sorted(fragment for directory in directories if directory.is_dir()
+                  for fragment in directory.glob("*.txt"))
+
+
+def read_report_fragment_entries(fragments=None):
+    if fragments is None:
+        fragments = report_fragment_paths()
+    return [item for fragment in fragments for item in read_report_fragment(fragment)]
+
+
+def parse_flavoring_bindings(output):
+    """Read active key ownership from the generated flavorings [command] fragment."""
+    section = ""
+    bindings, commands = {}, {}
+    for line in output.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith(("#", ";")):
+            continue
+        if stripped.startswith("[") and stripped.endswith("]"):
+            section = stripped[1:-1].strip().casefold()
+            continue
+        if section != "command" or "=" not in stripped:
+            continue
+        name, value = (part.strip() for part in stripped.split("=", 1))
+        if name.startswith(("binding_", "repeatable_binding_")):
+            bindings[name.split("binding_", 1)[1]] = value
+        elif name.startswith("command_"):
+            commands[name[len("command_"):]] = value
+
+    active = {}
+    for name, value in bindings.items():
+        for shortcut in value.split("|"):
+            identity = normalized_combo(shortcut.strip())
+            if identity and re.fullmatch(r"(?:KEY|BTN)_\w+", identity[1]):
+                active[identity] = commands.get(name, "")
+    return active
+
+
+def flavoring_bindings(base):
+    """Use the effective config.d/40 output, never its separate O20 prose, for ownership."""
+    generator = Path(os.environ.get("SCOTTLAND_HOOKS", "/usr/lib/scottland")) / \
+        "config.d/40-gooarchy-flavorings"
+    if not generator.is_file() or not os.access(generator, os.X_OK):
+        return {}
+    try:
+        result = subprocess.run([str(generator), str(base)], capture_output=True, text=True,
+                                timeout=20, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError) as error:
+        print(f"50-omarchy-shortcuts: could not read active Gooarchy flavoring bindings: {error}",
+              file=sys.stderr)
+        return {}
+    if result.returncode != 0:
+        detail = result.stderr.strip().splitlines()[-1:] or [f"exit status {result.returncode}"]
+        print(f"50-omarchy-shortcuts: could not read active Gooarchy flavoring bindings: {detail[0][:300]}",
+              file=sys.stderr)
+        return {}
+    return parse_flavoring_bindings(result.stdout)
+
+
+def is_flavoring_report_entry(entry):
+    """Treat omitted Origin as flavoring-owned, as allowed by the O20 fragment format."""
+    origin = str(entry.get("origin") or "").strip().casefold()
+    return not origin or origin == "gooarchy flavoring"
+
+
+def effective_flavoring_report_entries(entries, active_bindings, imported_report_actions):
+    """Drop stale flavoring claims that describe the action on an imported Omarchy key."""
+    kept, seen = [], set()
+    for entry in entries:
+        identity = report_identity(str(entry.get("keys", "")))
+        if not is_flavoring_report_entry(entry):
+            kept.append(entry)
+            continue
+        origin = str(entry.get("origin") or "").strip().casefold()
+        was = " ".join(str(entry.get("was", "")).split()).casefold()
+        if identity in imported_report_actions and identity not in active_bindings:
+            describes_import = was in imported_report_actions[identity]
+            if origin == "gooarchy flavoring" or (not origin and describes_import):
+                continue
+        if identity in active_bindings:
+            if identity in seen:
+                continue
+            seen.add(identity)
+        kept.append(entry)
+    return kept
+
+
 OWN_SHORTCUTS_HEADING = "Your own shortcuts that don't work in Scottland"
 
 
@@ -876,22 +1000,18 @@ def render_override_prompt(report, report_content=None):
             .replace("@OWN_CUSTOM_SHORTCUTS@", own_shortcuts_for_prompt(content)))
 
 
-def make_report(overrides):
+def make_report(overrides, flavoring_entries=None):
     """Render a stable, diffable report with no timestamps or session-specific data."""
-    hooks = Path(os.environ.get("SCOTTLAND_HOOKS", "/usr/lib/scottland"))
-    directories = (hooks / "override-report.d",
-                   Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) /
-                   "scottland" / "override-report.d")
-    fragments = sorted(fragment for directory in directories if directory.is_dir()
-                       for fragment in directory.glob("*.txt"))
+    if flavoring_entries is None:
+        flavoring_entries = read_report_fragment_entries()
     entries = [dict(item) for item in overrides]
-    for fragment in fragments:
-        for item in read_report_fragment(fragment):
-            if not item.get("origin"):
-                item["origin"] = source_for_label(item["keys"])
-                if item["origin"] == "No Omarchy shortcut on this key":
-                    item["origin"] = "Gooarchy flavoring"
-            entries.append(item)
+    for item in flavoring_entries:
+        item = dict(item)
+        if not item.get("origin"):
+            item["origin"] = source_for_label(item["keys"])
+            if item["origin"] == "No Omarchy shortcut on this key":
+                item["origin"] = "Gooarchy flavoring"
+        entries.append(item)
     unique = {(o["heading"], o["why"], o["keys"], o["was"], o["now"], o.get("origin")): o
               for o in entries}
     grouped = {}
@@ -1094,6 +1214,18 @@ def main():
     if defaults_scan and defaults_scan.returncode != 0:
         scan_stderr += "\nOmarchy default shortcut scan unavailable: " + defaults_scan.stderr
     used, remaps, _command_reasons = parse_base(base)
+    active_flavoring_bindings = flavoring_bindings(base)
+    imported_report_actions = {}
+    for row in parse_scan_rows(scan_stdout):
+        action = " ".join(str(row["description"]).split()).casefold()
+        imported_report_actions.setdefault(row["identity"], set()).add(action)
+    flavoring_entries = effective_flavoring_report_entries(
+        read_report_fragment_entries(), active_flavoring_bindings, imported_report_actions)
+    flavoring_owners = set(active_flavoring_bindings)
+    reported_flavoring_owners = {
+        report_identity(str(entry.get("keys", ""))) for entry in flavoring_entries
+        if is_flavoring_report_entry(entry)
+    }
     descriptions, _remap_reason, _alt_hold_reason = metadata_reasons()
 
     command_overrides, disabled, sections, skipped, kept = [], {}, {}, [], 0
@@ -1150,8 +1282,29 @@ def main():
                 keys=f"Window rule: {match or 'any window'}"))
             continue
         mods, key, description, kind, arg, repeat, release, locked = (line.split("\t") + [""] * 8)[:8]
-        ignore_mods = (line.split("\t") + [""] * 13)[12] == "1"
+        scan_fields = (line.split("\t") + [""] * 14)[:14]
+        ignore_mods = scan_fields[12] == "1"
+        non_consuming = scan_fields[13] == "1"
         label = f"{mods.replace(' ', '+')}+{key}".lstrip("+")
+        ownership_key = combo("" if release == "1" and ignore_mods else mods, key)
+        identity = normalized_combo(ownership_key) if ownership_key else None
+        if identity in flavoring_owners:
+            # O20 explains the override when present, but only generated config.d/40 output
+            # establishes ownership. Keep the fallback visible if an active binding lacks O20.
+            if identity not in reported_flavoring_owners:
+                flavoring_entries.append({
+                    "heading": "Gooarchy flavoring shortcuts",
+                    "why": "This shortcut is overridden while its generated Gooarchy flavoring binding is active.",
+                    "keys": pretty_keys(label),
+                    "was": omarchy_action_description(description, kind, arg, "other_feature"),
+                    "now": "Runs the active Gooarchy flavoring action",
+                    "origin": "Gooarchy flavoring",
+                    "order": len(REPORT_GROUP_ORDER) + 1,
+                })
+                reported_flavoring_owners.add(identity)
+            # Avoid an imported action and a second, contradictory Omarchy entry for this key.
+            skipped.append(f"{label}  {description}  (displaced: Gooarchy flavoring owns this key)")
+            continue
         if mods == "ALT" and not key:
             omitted(label, description, "Scottland Window mode Alt hold", "window_mode",
                     now="Holding Alt now enters Scottland's Window mode and shows window hints.")
@@ -1181,7 +1334,8 @@ def main():
                         kind=kind, action=arg)
                 continue
             shortcuts.append((f"{description or label} (on release)", wanted, command,
-                              {"locked": locked == "1", "release": True, "any_mods": ignore_mods}))
+                              {"locked": locked == "1", "release": True, "any_mods": ignore_mods,
+                               "non_consuming": non_consuming}))
             kept += 1
             continue
         switch = SWITCH_KEY.fullmatch(key) if not mods else None
@@ -1217,18 +1371,26 @@ def main():
                 continue
             target = ("command", arg)
         elif kind == "lua":
-            for prefix, (section, option) in DISPATCHERS.items():
-                if arg.startswith(prefix):
-                    target = (section, option)
-                    break
-            # An untranslated action on keys a Scottland feature holds is reported as that feature.
-            if not target and feature_owners_of(wanted):
-                target = ("lua", arg)
-            if not target:
-                omitted(label, description, f"window/workspace action: {arg[:60]}",
-                        omission_report_group(kind, arg, description, "untranslated dispatcher"),
-                        kind=kind, action=arg)
-                continue
+            if arg.startswith("hl.dsp.global("):
+                command = omarchy_global_command(arg)
+                if not command:
+                    omitted(label, description, f"unsupported Omarchy global action: {arg[:60]}",
+                            kind=kind, action=arg)
+                    continue
+                target = ("command", command)
+            else:
+                for prefix, (section, option) in DISPATCHERS.items():
+                    if arg.startswith(prefix):
+                        target = (section, option)
+                        break
+                # An untranslated action on keys a Scottland feature holds is reported as that feature.
+                if not target and feature_owners_of(wanted):
+                    target = ("lua", arg)
+                if not target:
+                    omitted(label, description, f"window/workspace action: {arg[:60]}",
+                            omission_report_group(kind, arg, description, "untranslated dispatcher"),
+                            kind=kind, action=arg)
+                    continue
         elif kind == "function":
             # scottland-luahost keeps the function (and its state) and runs it on demand.
             target = ("command", '"${SCOTTLAND_HOOKS:-/usr/lib/scottland}"/libexec/scottland-lua-call '
@@ -1314,7 +1476,7 @@ def main():
                 continue  # this option is replaced by the imported activator below
             # Taking over the command of Scottland's binding keeps that binding's own flags, so
             # only when they match: otherwise it steps aside and the shortcut comes in whole.
-            same_flags = locked != "1" and option.startswith(
+            same_flags = not non_consuming and locked != "1" and option.startswith(
                 "repeatable_binding_" if repeat == "1" else "binding_")
             if (section == "command" and same_flags
                     and target[0] == "command" and not replaced_command):
@@ -1330,10 +1492,15 @@ def main():
             kept += 1
             continue
 
-        if target[0] == "command" and repeat == "1" and locked == "1":
+        if target[0] == "command" and (non_consuming or (repeat == "1" and locked == "1")):
             # Wayfire's command plugin has no binding that both repeats and runs on the lock
-            # screen; a core shortcut keeps both flags.
-            shortcuts.append((description or label, wanted, target[1], {"repeat": True, "locked": True}))
+            # screen; a core shortcut keeps both flags. A non-consuming binding also uses the
+            # core callback so it can run its action and return the key to the focused client.
+            flags = {flag: value == "1" for flag, value in (("repeat", repeat), ("locked", locked))
+                     if value == "1"}
+            if non_consuming:
+                flags["non_consuming"] = True
+            shortcuts.append((description or label, wanted, target[1], flags))
         elif target[0] == "command":
             # Hyprland's flags: repeating repeats while held; locked also works on the lock
             # screen (Wayfire's always binding).
@@ -1360,7 +1527,7 @@ def main():
 
     if not os.path.exists(HYPR_CONFIG):
         skipped.append("no ~/.config/hypr/hyprland.lua  (nothing to import)")
-    report = make_report(report_overrides)
+    report = make_report(report_overrides, flavoring_entries)
     write_report(report)
     if report_only:
         if show_after or os.environ.get("WAYFIRE_SOCKET"):
@@ -1395,7 +1562,7 @@ def main():
             print(f"# {description}")
             print(f"shortcut_keys_omarchy_{index} = {keys}")
             print(f"shortcut_command_omarchy_{index} = {command}")
-            for flag in ("repeat", "locked", "release", "any_mods"):
+            for flag in ("repeat", "locked", "release", "any_mods", "non_consuming"):
                 if flags.get(flag):
                     print(f"shortcut_{flag}_omarchy_{index} = true")
         for index, (description, device, state, locked, command) in enumerate(switches):

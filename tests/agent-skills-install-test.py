@@ -7,6 +7,7 @@ installation. It proves only the skill resources and login hook, not a package b
 
 from pathlib import Path
 import os
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -52,6 +53,8 @@ class SkillInstallation(unittest.TestCase):
             path = src / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text("unrelated build placeholder\n")
+        shutil.copytree(REPO / "core/tools/vendor/agent_window_resolver",
+                        src / "tools/lib/agent_window_resolver")
         pkg = self.root / "pkg"
         self.run_command([
             "bash", "-eu", "-c",

@@ -6,7 +6,7 @@ echo "Supported by this archive installer: stock Omarchy 4.5.0-3 on x86_64."
 echo "The public archive installer currently serves x86_64 only."
 
 if [[ $(uname -m) != x86_64 || $(pacman -Q omarchy 2>/dev/null) != 'omarchy 4.5.0-3' ]]; then
-  echo "The current Scottland release does not support Omarchy 4.6 yet. Support is coming."
+  echo "For other Omarchy versions, use the signed repository steps in the guide below."
   echo "This installer stops here. No signing key or system packages have been changed."
   echo "See https://github.com/clickety-clacks/scottland#install-and-upgrade-on-omarchy"
   exit 1
@@ -29,7 +29,7 @@ sudo pacman-key --add "$work/gooarchy.asc"
 sudo pacman-key --lsign-key "$fingerprint"
 
 arch_archive=https://archive.archlinux.org/repos/2026/11/05/extra/os/x86_64
-scottland_archive=https://github.com/clickety-clacks/scottland/releases/download/v0.4.18-rc2
+scottland_archive=https://github.com/clickety-clacks/scottland/releases/download/v0.4.18-rc3
 
 files=()
 while read -r source name version architecture; do
@@ -59,8 +59,8 @@ arch webp-pixbuf-loader 0.2.7-2 x86_64
 scottland xdg-desktop-portal-wlr-gooarchy 0.8.4.gooarchy.1-1 x86_64
 scottland agentd 0.3.5-1 x86_64
 scottland agentd-attention 0.3.5-1 x86_64
-scottland scottland 0.4.18.r1940.g0c52284.wf0.11.0-8 x86_64
-scottland scottland-omarchy 0.4.18.r1940.g0c52284.wf0.11.0-8 any
+scottland scottland 0.4.18.r1952.g0b9775b.wf0.11.0-9 x86_64
+scottland scottland-omarchy 0.4.18.r1952.g0b9775b.wf0.11.0-9 any
 scottland gooarchy-flavorings 0.2.2-1 any
 PACKAGES
 

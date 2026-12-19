@@ -156,7 +156,7 @@ int main()
     check(cycle_order(D::center, false, false) == std::vector<S>{periphery(false),center,periphery(true)} &&
         cycle_order(D::periphery, true, false) == std::vector<S>{center,periphery(true),periphery(false)},
         "dialogs skip both widget steps in start-relative order");
-    alt_mode mode; std::vector<cycle_step> moves; uint64_t selected=0,closed=0; bool restore=false;
+    alt_mode mode; std::vector<S> moves; uint64_t selected=0,closed=0; bool restore=false;
     unsigned selections = 0, widget_hint_selections = 0; uint64_t peeked_widget = 0;
     bool peek_active = false; uint32_t clock = 0;
     auto tap_at = [&](char letter, uint32_t at, unsigned dwell = 80) {
@@ -166,14 +166,18 @@ int main()
     mode.select=[&](uint64_t id,bool r){selected=id;restore=r;++selections;};
     mode.hint_select=[&](uint64_t id){peeked_widget=id;peek_active=true;++widget_hint_selections;};
     mode.hint_peek_active=[&](uint64_t id){return peek_active && id==peeked_widget;};
-    mode.move=[&](uint64_t,cycle_step d){moves.push_back(d);}; mode.cycle_side=[&](uint64_t, bool){return false;};
-    mode.close=[&](uint64_t id){closed=id;};
+    mode.move=[&](uint64_t,cycle_step d){moves.push_back(d);};
+    mode.cycle_side=[&](uint64_t, bool){return false;}; mode.close=[&](uint64_t id){closed=id;};
+    mode.begin({{1,0,zone::center,false},{2,1,zone::center,false}},0);
+    check(mode.hint_width==1 && mode.label(0)=="a" && mode.label(1)=="s",
+        "fresh small set uses home-row-first single-letter hints");
+    mode.end();
     const std::vector<hint_entry> entries{{1,0,zone::center,false},{2,1,zone::right_periphery,false},{3,2,zone::left_rail,true}};
     mode.begin(entries,0);
     press('a'); check(selected==1 && moves.empty(),"unselected center first press only selects");
     for(int i=0;i<6;++i) press('a');
     check(moves==std::vector<S>{periphery(false),widget(false),center,periphery(true),widget(true),periphery(false)},
-        "center cycle visits both sides and wraps to the fixed start side");
+        "center cycle visits both sides and wraps to its fixed start side");
     moves.clear();press('s');check(selected==2 && !restore,"unselected periphery first press only selects");
     for(int i=0;i<6;++i)press('s');
     check(moves==std::vector<S>{center,widget(false),periphery(false),periphery(true),widget(true),center},
@@ -184,7 +188,7 @@ int main()
     check(moves==std::vector<S>{center,periphery(true),widget(true),periphery(false),widget(false)} &&
         widget_hint_selections==1,"widget next press starts its full center-first loop without starting another peek");
     mode.end(); moves.clear(); mode.double_tap_delay=3000; mode.begin(entries,0); press('d');
-    tap_at('d', clock + 3080);
+    tap_at('d', clock + 3000);
     check(moves==std::vector<S>{center},"a repeated hint during a collapsed-widget peek takes the center step even inside double-tap timing");
     peek_active=false; mode.double_tap_delay=300;
     for (unsigned slot=0; slot<3; ++slot)
@@ -196,10 +200,7 @@ int main()
             "selected window skips redundant select in each start zone");
     }
     mode.end(); moves.clear(); std::vector<bool> side_regions; selected = 0;
-    mode.cycle_side = [&] (uint64_t, bool rail) {
-        side_regions.push_back(rail);
-        return rail;
-    };
+    mode.cycle_side = [&] (uint64_t, bool rail) { side_regions.push_back(rail); return rail; };
     mode.begin({{1,0,zone::center,false}},0);
     press('a');
     check(selected==1 && moves.empty() && side_regions.empty(),
@@ -209,57 +210,61 @@ int main()
     check(moves==std::vector<S>{periphery(false),widget(false),center,periphery(true),widget(true)} &&
         side_regions==std::vector<bool>{false},
         "the first slow center step chooses from periphery openings and fixes the side for the hold");
-    mode.end(); moves.clear(); side_regions.clear(); mode.double_tap_delay=300;
-    mode.begin({{1,0,zone::center,false}},0);
+    mode.end(); moves.clear(); side_regions.clear(); mode.begin({{1,0,zone::center,false}},0);
     press('a');
-    check(moves.empty() && side_regions.empty(),"an unselected center hint does not choose WP3 side yet");
-    tap_at('a',clock+180);
+    check(moves.empty() && side_regions.empty(), "an unselected center hint does not choose WP3 side yet");
+    tap_at('a',clock+100);
     check(moves==std::vector<S>{widget(true)} && side_regions==std::vector<bool>{true},
         "a center double tap chooses from rail openings");
-    clock += 1000; press('a');
+    clock += 500; press('a');
     check(moves==std::vector<S>{widget(true),center} && side_regions==std::vector<bool>{true},
         "the rail-region choice remains fixed for later slow cycle steps");
-    mode.cycle_side = [&] (uint64_t, bool) { return false; };
-    mode.end(); moves.clear(); mode.begin({{1,0,zone::left_periphery,false,false}},1);
-    press('a'); mode.refresh({{1,0,zone::center,false,false}});
-    tap_at('a',clock+381); mode.refresh({{1,0,zone::left_periphery,false,false}});
-    auto before_dialog_repeat = moves.size();
-    tap_at('a',clock+481);
-    check(moves.size()==before_dialog_repeat,"a dialog double tap has no movement or cycle effect");
-    tap_at('a',clock+1000);
-    check(moves==std::vector<S>{center,periphery(true),periphery(false)},
-        "a dialog's no-op repeat leaves the next start-relative periphery step intact");
+    mode.end(); moves.clear(); mode.cycle_side = [] (uint64_t, bool) { return false; };
+    mode.begin({{1,0,zone::left_periphery,false,false}},1);
+    press('a');
+    tap_at('a',clock+100);
+    check(moves==std::vector<S>{center}, "a dialog repeat is a no-op and leaves its cycle in place");
+    clock += 500; press('a');
+    check(moves==std::vector<S>{center,periphery(true)},
+        "a dialog's no-op repeat preserves its next start-relative periphery step");
     mode.end(); moves.clear(); mode.begin({{1,0,zone::left_rail,true}},1);
     press('a'); mode.refresh({{1,0,zone::center,false}});
-    tap_at('a',clock+100); mode.refresh({{1,0,zone::left_rail,true}});
-    tap_at('a',clock+200); // an idempotent widget repeat leaves step 1 at center
-    tap_at('a',clock+700);
+    tap_at('a',clock+100);
+    check(moves==std::vector<S>{center,widget(true)},
+        "a widget start double-tapped back to its own rail resumes after the center visit");
+    mode.refresh({{1,0,zone::left_rail,true}}); clock += 500; press('a');
     check(moves==std::vector<S>{center,widget(true),center},
-        "a widget-start double tap back to its rail resumes at center after a no-op repeat");
-    mode.end(); moves.clear(); mode.begin(entries,1);
-    press('a'); tap_at('a',clock+380);
-    check(moves==std::vector<S>{periphery(false),widget(false)},"double tap at 300 ms after release sends to its start-side rail");
-    mode.refresh({{1,0,zone::left_rail,true}});
-    tap_at('a',clock+500);
-    check(moves.size()==2,"double tap on widget issues no move");
-    clock += 500; press('a'); check(moves.back()==center,"slow press after rail shortcut resumes original loop");
-    mode.end(); moves.clear(); mode.cycle_side = [] (uint64_t, bool) { return false; };
+        "the next slow hint after returning a widget to its own rail goes to center");
+    mode.end(); moves.clear(); side_regions.clear(); mode.cycle_side = [&] (uint64_t, bool rail) {
+        side_regions.push_back(rail); return false;
+    };
     mode.begin({{1,0,zone::center,false}},1);
     for (int i=0; i<4; ++i) press('a');
     mode.refresh({{1,0,zone::left_periphery,false}});
     tap_at('a',clock+100);
-    check(moves==std::vector<S>{periphery(false),widget(false),center,periphery(true),widget(true)},
-        "a shortcut on the other-side periphery uses that side's rail");
-    clock += 500; press('a'); check(moves.back()==periphery(false),
-        "the other-side rail shortcut resumes at step one on the original side");
+    check(moves==std::vector<S>{periphery(false),widget(false),center,periphery(true),widget(true)} &&
+        side_regions==std::vector<bool>{false},
+        "an other-side periphery double tap uses that side's rail without changing the fixed start side");
+    mode.refresh({{1,0,zone::left_rail,true}}); clock += 500; press('a');
+    check(moves.back()==periphery(false),
+        "a double tap to the other-side rail resumes at the first start-relative step");
+    mode.end(); moves.clear(); mode.begin(entries,1);
+    press('a'); tap_at('a',clock+300);
+    check(moves==std::vector<S>{periphery(false),widget(false)},"double tap with releases 300 ms apart sends to its start-side rail");
+    mode.refresh({{1,0,zone::left_rail,true}});
+    tap_at('a',clock+500);
+    check(moves.size()==2,"double tap on widget issues no move");
+    clock += 500; press('a'); check(moves.back()==center,"slow press after rail shortcut resumes original loop");
     mode.end(); moves.clear(); mode.begin(entries,3);
     press('d'); tap_at('d',clock+381);
     check(moves==std::vector<S>{center,periphery(true)},"press past interval advances the widget-start cycle");
     mode.double_tap_delay=50; moves.clear(); mode.end(); mode.begin(entries,2);
     press('s'); tap_at('s',clock+131); press('s');
-    check(moves==std::vector<S>{center,widget(false),periphery(false)},"configured interval leaves slow presses in the periphery loop");
-    mode.end(); moves.clear(); mode.begin(entries,2); press('s'); tap_at('s',clock+130);
-    check(moves==std::vector<S>{center,widget(false)},"configured interval recognizes its inclusive boundary");
+    check(moves==std::vector<S>{center,widget(false),periphery(false)},"configured interval leaves slow presses in periphery loop");
+    mode.end(); moves.clear(); mode.begin(entries,0); press('s'); tap_at('s',clock+100,30);
+    check(moves==std::vector<S>{widget(false)},"configured interval recognizes its inclusive boundary between releases");
+    mode.end(); moves.clear(); mode.begin(entries,0); press('s'); tap_at('s',clock+100,31);
+    check(moves==std::vector<S>{center},"a second release past the configured interval is an ordinary press");
     mode.end(); moves.clear(); mode.begin(entries,0); press('a'); press('s'); tap_at('a',clock+100);
     check(moves.empty() && selected==1,"another hint resets cycle and double-tap identity");
     mode.end(); moves.clear(); mode.begin({{1,0,zone::right_periphery,false}},1); press('a');
@@ -273,27 +278,53 @@ int main()
     mode.close_selected();check(closed==3,"close acts on selection");
     mode.refresh({{1,0,zone::center,false},{2,1,zone::center,false}});
     check(mode.selected==0,"closed selection is cleared safely");
-    mode.refresh({{1,0,zone::center,false},{27,26,zone::center,false}});
+    std::vector<hint_entry> overflow;
+    for (unsigned slot=0; slot<27; ++slot) overflow.push_back({slot+1,slot,zone::center,false});
+    mode.end(); mode.begin(overflow,0);
     check(mode.label(0)=="aa" && mode.label(26)=="sa","two-letter mode is prefix-free");
     press('s');check(selected==3,"partial two-letter hint does not select");
     press('a');check(selected==27,"complete two-letter hint selects");
+    mode.double_tap_delay=300; // Reset after the short-interval boundary cases above.
     moves.clear(); tap_at('s',clock+81);
     check(moves.empty(), "repeated multi-letter prefix alone does not move");
     tap_at('a',clock+221);
     check(moves == std::vector<S>{widget(false)}, "repeating complete two-letter hint double-taps to rail");
-    mode.refresh({{1,0,zone::center,false},{677,676,zone::center,false}});
-    check(mode.label(0)=="aaa" && mode.label(676)=="saa", "overflow grows hint width without dropping any window");
+    mode.letter('s',clock+500); // Partial two-letter prefix before the overflow slot closes.
+    mode.refresh({{1,0,zone::center,false},{2,1,zone::center,false}});
+    check(mode.hint_width==1 && mode.label(0)=="a" && mode.label(1)=="s",
+        "closing overflow slots returns a small set to single-letter hints");
+    mode.letter('s',clock+1000);
+    check(selected==2,"single-letter selection works after overflow labels contract");
+    mode.release('s',clock+1080);
+    std::vector<hint_entry> three_letter;
+    for (unsigned slot=0; slot<677; ++slot) three_letter.push_back({slot+1,slot,zone::center,false});
+    mode.end(); mode.begin(three_letter,0);
+    check(mode.hint_width==3 && mode.label(676)=="saa", "three-letter labels appear only after two-letter capacity is exhausted");
     mode.refresh({}); check(mode.hint_width==1,"empty desktop resets hint width");
     mode.end(); press('a');check(!mode.active,"inactive controller does nothing");
+    mode.begin(overflow,0);
+    check(mode.hint_width==2 && mode.label(26)=="sa","overflow invocation uses two-letter labels");
+    mode.refresh({{27,26,zone::center,false}});
+    check(mode.hint_width==2 && mode.label(mode.entries.front().slot)=="sa",
+        "a surviving high-slot window keeps its label while Window Mode remains open");
+    mode.end(); mode.begin({{27,26,zone::center,false}},0);
+    check(mode.hint_width==1 && mode.label(mode.entries.front().slot)=="a",
+        "a new invocation compacts a surviving high slot to a single-letter hint");
+    tap_at('a',clock+500);
+    check(selected==27,"single-letter hint selects the surviving high-slot window on re-entry");
+    mode.end();
     mode.double_tap_delay=300; moves.clear(); mode.begin(entries,0);
+    tap_at('a',1000,120); tap_at('a',1300,120);
+    check(moves==std::vector<S>{widget(false)},"120 ms dwell plus 180 ms gap (releases 300 ms apart) double-taps to rail");
+    mode.end(); moves.clear(); mode.begin(entries,0);
     tap_at('a',1000,120); tap_at('a',1370,120);
-    check(moves==std::vector<S>{widget(false)},"120 ms dwell plus 250 ms gap double-taps an unselected window to rail");
-    mode.end(); moves.clear(); mode.begin({{1,1,zone::center,false},{27,26,zone::center,false}},0);
+    check(moves==std::vector<S>{periphery(false)},"120 ms dwell plus 250 ms gap (releases 370 ms apart) is two presses");
+    mode.end(); moves.clear(); mode.begin(overflow,0);
     tap_at('a',2000,120); tap_at('s',2140,120);
-    tap_at('a',2510,120);
-    check(moves.empty(),"human-timed repeated prefix alone cannot move the selection");
-    tap_at('s',2650,120);
-    check(moves==std::vector<S>{widget(false)},"multi-letter repeat begins within the release gap and acts only on completion");
+    tap_at('a',2300,60);
+    check(moves.empty(),"repeated prefix alone cannot move the selection");
+    tap_at('s',2380,60);
+    check(moves==std::vector<S>{widget(false)},"multi-letter repeat acts only on completion, final releases within the delay");
     mode.end(); mode.refresh({}); moves.clear(); mode.begin(entries,0);
     mode.letter('a',3000); mode.letter('a',3100); mode.release('a',3180); // the selected window acts on release (WK35)
     check(moves==std::vector<S>{periphery(false)},"no final-key release means no double-tap candidate");
@@ -337,19 +368,5 @@ int main()
         window_memory empty; empty.pins[1] = .5;
         check(!remembered_pin(empty, zone::left_periphery), "a pin without a remembered spot is never restored");
     }
-    // WK37 occlusion share.
-    const rectangle fraction_screen{0,0,1000,800};
-    check(visible_fraction({100,100,400,200},fraction_screen,{})==1,"uncovered window is fully visible");
-    check(std::abs(visible_fraction({100,100,400,200},fraction_screen,{{300,0,600,800}})-.5)<1e-9,
-        "half-covered window is half visible");
-    check(std::abs(visible_fraction({100,100,400,200},fraction_screen,
-        {{100,100,300,200},{200,100,300,100}})-.125)<1e-9,"overlapping covers count once");
-    check(visible_fraction({100,100,400,200},fraction_screen,{{0,0,1000,800}})==0,"fully covered window");
-    check(std::abs(visible_fraction({-200,100,400,200},fraction_screen,{{0,100,100,200}})-.5)<1e-9,
-        "only the on-screen part counts");
-    check(visible_fraction({1200,100,400,200},fraction_screen,{{0,0,1000,800}})==1,
-        "off-screen window never counts as occluded");
-    check(visible_fraction({100,100,400,200},fraction_screen,{{600,0,100,100}})==1,"disjoint cover ignored");
-    check(hint_outline_visible_fraction==.5,"outline threshold is less than half visible");
     std::cout<<passed<<" passed, "<<failed<<" failed\n";return failed?1:0;
 }

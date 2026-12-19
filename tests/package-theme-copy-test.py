@@ -32,6 +32,12 @@ class ThemePackageTests(unittest.TestCase):
                     "CASE_ROOT": str(self.root)}
 
     def package(self, foreign_owner=False, fault=False, mask="022"):
+        themes = self.source / "omarchy/themes"
+        if mask == "077":
+            # Model a checkout created under the release wrapper's umask.
+            for path in [themes, *themes.rglob("*")]:
+                if not path.is_symlink():
+                    path.chmod(0o700 if path.is_dir() else 0o600)
         self.env.update(FOREIGN_OWNER=str(int(foreign_owner)), COPY_FAULT=str(int(fault)),
                         PACKAGE_UMASK=mask)
         if fault:
@@ -79,18 +85,15 @@ tar --format=pax -cf "$CASE_ROOT/payload.tar" -C "$pkgdir" .
             # Check all packaged entries' numeric owners, not just theme files.
             for name, member in members.items():
                 self.assertEqual((member.uid, member.gid), (0, 0), name)
-            themes = self.source / "omarchy/themes"
             theme_prefix = "usr/share/scottland-omarchy/themes/"
+            self.assertEqual(members[theme_prefix.rstrip("/")].mode, 0o755)
             expected = {str(p.relative_to(themes)) for p in themes.rglob("*")}
-            previews = {
-                "watercolor-dream-light": "backgrounds/dynamike_abstract_watercolor_painting_of_a_small_town_sunday_ma_0499436e-5dc5-4662-a22b-73767af521cc.webp",
-                "watercolor-dream-dark": "backgrounds/dynamike_abstract_watercolor_painting_of_a_rainy_street_scene_d_eacec650-d573-4d63-a6ad-01af0b3de651.webp",
-            }
-            expected.update(name + "/preview.webp" for name in previews)
-            for theme, target in previews.items():
-                member = members[theme_prefix + theme + "/preview.webp"]
+            previews = list(themes.glob("*/preview.webp"))
+            expected.update(str(path.relative_to(themes)) for path in previews)
+            for preview in previews:
+                member = members[theme_prefix + str(preview.relative_to(themes))]
                 self.assertTrue(member.issym())
-                self.assertEqual(member.linkname, target)
+                self.assertEqual(member.linkname, os.readlink(preview))
                 self.assertEqual(member.mode, 0o777)
             commons = members["usr/share/scottland/switch-dialog/Commons"]
             self.assertTrue(commons.issym())
@@ -101,14 +104,15 @@ tar --format=pax -cf "$CASE_ROOT/payload.tar" -C "$pkgdir" .
             for path in themes.rglob("*"):
                 name = theme_prefix + str(path.relative_to(themes))
                 member = members[name]
-                self.assertEqual(member.mode, path.lstat().st_mode & 0o7777, name)
                 if path.is_symlink():
                     self.assertTrue(member.issym(), name)
                     self.assertEqual(member.linkname, os.readlink(path), name)
                 elif path.is_dir():
                     self.assertTrue(member.isdir(), name)
+                    self.assertEqual(member.mode, 0o755, name)
                 else:
                     self.assertTrue(member.isfile(), name)
+                    self.assertEqual(member.mode, 0o644, name)
                     self.assertEqual(hashlib.sha256(payload.extractfile(member).read()).digest(),
                                      hashlib.sha256(path.read_bytes()).digest(), name)
 

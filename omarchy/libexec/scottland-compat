@@ -1,0 +1,159 @@
+#!/usr/bin/env python3
+"""Can this Scottland run on an Omarchy version? Ask before running `omarchy update`.
+
+usage: scottland-compat [--target VERSION | --next] [--json]
+
+  (no option)        check the installed Omarchy
+  --target VERSION   check this Omarchy version, for example 4.7 or 4.7.0-1
+  --next             check the Omarchy version `omarchy update` would install now
+  --json             print one JSON object instead of text
+
+Exit status: 0 supported, 1 not supported, 2 could not tell.
+
+"action" in the JSON is what to do:
+  none               nothing; this Omarchy version is supported
+  upgrade_scottland  a newer Scottland supports it; run "command"
+  upgrade_omarchy    this Omarchy is older than Scottland supports; run "command"
+  wait               stay on the installed Omarchy; no Scottland supporting it was found
+  report             the check itself failed; see "reason", and ask at "help"
+"""
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+VERSION = re.compile(r"(\d+)\.(\d+)(?:\.\d+(?:-?(?:alpha|beta|rc)\d+)?(?:-[\d.]+)?)?")
+
+
+class Unknown(Exception):
+    """The question could not be answered."""
+
+
+def output(*command, ok=(0,)):
+    try:
+        result = subprocess.run(command, env={**os.environ, "LC_ALL": "C"},
+                                stdin=subprocess.DEVNULL, text=True, capture_output=True)
+    except OSError as error:
+        raise Unknown(f"Could not run {command[0]}: {error.strerror}.") from error
+    if result.returncode not in ok:
+        detail = result.stderr.strip().splitlines()
+        raise Unknown(f"{command[0]} failed" + (f": {detail[-1]}" if detail else "."))
+    return result.stdout
+
+
+def support():
+    # Beside libexec in the package, a checkout and a dev install alike.
+    places = [Path(sys.argv[0]).parent, Path(__file__).resolve().parent]
+    for path in (place.parent / "compat.json" for place in places):
+        if path.is_file():
+            try:
+                data = json.loads(path.read_text())
+                return {series(row["series"]): row for row in data["supported"]}, data["help"]
+            except (ValueError, KeyError, TypeError) as error:
+                raise Unknown(f"Could not read {path}: {error!r}.") from error
+    raise Unknown("Scottland's compat.json is missing.")
+
+
+def series(version):
+    match = VERSION.fullmatch(version)
+    if not match:
+        raise Unknown(f"{version or 'An empty string'} is not an Omarchy release version.")
+    return int(match[1]), int(match[2])
+
+
+def offered(installed):
+    """The Omarchy version an update would install, and the package databases it came from."""
+    database = os.environ.get("CHECKUPDATES_DB") or f"{os.environ.get('TMPDIR') or '/tmp'}/checkup-db-{os.getuid()}"
+    # 2 means nothing to update. Omarchy's own update check reports a failure as "up to date".
+    for line in output("checkupdates", "--nocolor", ok=(0, 2)).splitlines():
+        fields = line.split()
+        if len(fields) == 4 and fields[0] == "omarchy":
+            return fields[3], ["--dbpath", database]
+    return installed, ["--dbpath", database]
+
+
+def newer_scottland_supports(wanted, database):
+    """Whether the adapter in the user's package repositories is newer and allows this series."""
+    try:
+        package = output("pacman", "-Si", *database, "scottland-omarchy").split("\n\n")[0]
+        installed = output("pacman", "-Q", "scottland-omarchy").split()[1]
+    except (Unknown, IndexError):
+        return False
+    available = re.search(r"^Version\s*: (\S+)", package, re.M)
+    limit = re.search(r"^Conflicts With\s*:.*\bomarchy>=(\d+)\.(\d+)", package, re.M)
+    return bool(available and limit and available[1] != installed
+                and wanted < (int(limit[1]), int(limit[2])))
+
+
+def check(args):
+    supported, report = {}, {"schema": 1, "installed": None, "target": args.target,
+                             "supported": None, "supported_series": [], "tested": None,
+                             "action": "report", "command": None, "reason": None, "help": None}
+    try:
+        supported, report["help"] = support()
+        report["supported_series"] = [row["series"] for _, row in sorted(supported.items())]
+        database = []
+        try:
+            report["installed"] = output("omarchy-version").strip()
+        except Unknown:
+            if not args.target:
+                raise
+        if args.next:
+            report["target"], database = offered(report["installed"])
+        elif not args.target:
+            report["target"] = report["installed"]
+        wanted = series(report["target"])
+    except Unknown as error:
+        report["reason"] = str(error)
+        return 2, report
+
+    target, listed = report["target"], " and ".join(report["supported_series"])
+    report["supported"] = wanted in supported
+    if report["supported"]:
+        report["tested"] = supported[wanted]["tested"]
+        report["action"] = "none"
+        report["reason"] = f"Scottland supports Omarchy {target} (tested with {report['tested']})."
+        return 0, report
+    report["reason"] = f"This Scottland does not support Omarchy {target}. It supports {listed}."
+    if wanted < max(supported):
+        report["action"], report["command"] = "upgrade_omarchy", "omarchy update"
+        report["reason"] += " Update Omarchy to use Scottland."
+    elif newer_scottland_supports(wanted, database):
+        report["action"], report["command"] = "upgrade_scottland", "omarchy update"
+        report["reason"] += " A newer Scottland does; omarchy update installs both together."
+    else:
+        report["action"] = "wait"
+        report["reason"] += " No newer Scottland that does was found in your package repositories."
+        if report["installed"] != target:
+            report["reason"] += " Wait before updating Omarchy; your desktop keeps working."
+    return 1, report
+
+
+def main():
+    parser = argparse.ArgumentParser(usage=argparse.SUPPRESS, add_help=False)
+    which = parser.add_mutually_exclusive_group()
+    which.add_argument("--target")
+    which.add_argument("--next", action="store_true")
+    parser.add_argument("--json", action="store_true")
+    parser.add_argument("-h", "--help", action="store_true")
+    args = parser.parse_args()
+    if args.help:
+        print(__doc__.strip())
+        return 0
+    status, report = check(args)
+    if args.json:
+        print(json.dumps(report, indent=2))
+    else:
+        print(report["reason"])
+        if report["command"]:
+            print(f"Run: {report['command']}")
+        if status and report["help"]:
+            print(f"Help: {report['help']}")
+    return status
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

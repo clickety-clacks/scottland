@@ -1,5 +1,8 @@
 #include "alt-mode.hpp"
 #include <algorithm>
+#include <cstddef>
+#include <map>
+#include <set>
 namespace scottland::windowing
 {
 static const std::string keys = "asdfghjklqwertyuiopzxcvbnm";
@@ -32,8 +35,8 @@ std::vector<cycle_step> cycle_order(destination start, bool start_left, bool wid
 }
 std::string alt_mode::label(unsigned slot) const
 {
-    // Prefix-free base-26 labels. Keep width until the desktop empties, so closing a
-    // high slot never relabels survivors. Additional width also avoids an artificial window cap.
+    // Prefix-free base-26 labels. Width follows the highest represented position; each
+    // window keeps its compact position for this invocation as overflow slots close.
     std::string result(hint_width, keys.front());
     for (unsigned i = hint_width; i > 0; --i)
     { result[i - 1] = keys[slot % keys.size()]; slot /= keys.size(); }
@@ -41,13 +44,45 @@ std::string alt_mode::label(unsigned slot) const
 }
 void alt_mode::refresh(std::vector<hint_entry> windows)
 {
+    if (active)
+    {
+        // Preserve the compact positions assigned on entry for surviving windows. New
+        // windows take the first free position; closing a window never relabels survivors.
+        std::map<uint64_t, unsigned> previous_slots;
+        std::set<unsigned> used_slots;
+        for (const auto& entry : entries) previous_slots.emplace(entry.id, entry.slot);
+        std::sort(windows.begin(), windows.end(), [] (auto a, auto b) { return a.slot < b.slot; });
+        for (auto& entry : windows)
+        {
+            auto previous = previous_slots.find(entry.id);
+            if (previous != previous_slots.end())
+            {
+                entry.slot = previous->second;
+                used_slots.insert(entry.slot);
+            }
+        }
+        for (auto& entry : windows)
+        {
+            if (previous_slots.count(entry.id)) continue;
+            unsigned slot = 0;
+            while (used_slots.count(slot)) ++slot;
+            entry.slot = slot;
+            used_slots.insert(slot);
+        }
+    }
     entries = std::move(windows);
-    if (entries.empty()) hint_width = 1;
     std::sort(entries.begin(), entries.end(), [] (auto a, auto b) { return a.slot < b.slot; });
-    uint64_t capacity = 1;
-    for (unsigned i = 0; i < hint_width; ++i) capacity *= keys.size();
+    const unsigned previous_width = hint_width;
+    hint_width = 1;
+    uint64_t capacity = keys.size();
     while (!entries.empty() && entries.back().slot >= capacity)
     { ++hint_width; capacity *= keys.size(); }
+    if (hint_width != previous_width)
+    {
+        // A partial prefix and repeat belong to the old label width. Do not let either
+        // continue across the newly assigned prefix-free label set.
+        prefix.clear(); last_hint = 0; awaiting_release = repeat_candidate = false;
+    }
     if (std::none_of(entries.begin(), entries.end(), [&] (auto e) { return e.id == cycling; })) clear_cycle();
     if (std::none_of(entries.begin(), entries.end(), [&] (auto e) { return e.id == selected; })) selected = 0;
     if (std::none_of(entries.begin(), entries.end(), [&] (auto e) { return e.id == last_hint; })) last_hint = 0;
@@ -58,7 +93,14 @@ void alt_mode::refresh(std::vector<hint_entry> windows)
 void alt_mode::begin(std::vector<hint_entry> windows, uint64_t focused)
 {
     active = true; selected = focused; clear_cycle(); last_hint = 0; hold.reset(); waiting_tap.reset();
-    awaiting_release = repeat_candidate = false; prefix.clear(); refresh(std::move(windows));
+    awaiting_release = repeat_candidate = false; prefix.clear();
+    std::sort(windows.begin(), windows.end(), [] (auto a, auto b) { return a.slot < b.slot; });
+    for (std::size_t slot = 0; slot < windows.size(); ++slot)
+        windows[slot].slot = static_cast<unsigned>(slot);
+    // A new invocation ranks the current represented set afresh. Clear the old entries so
+    // refresh keeps these new compact positions rather than preserving the previous run.
+    entries.clear();
+    refresh(std::move(windows));
 }
 void alt_mode::end() { active = false; clear_cycle(); last_hint = 0; awaiting_release = repeat_candidate = false; hold.reset(); waiting_tap.reset(); prefix.clear(); }
 void alt_mode::clear_cycle()
@@ -166,16 +208,17 @@ void alt_mode::letter(char key, uint32_t time_ms)
         if (hint == prefix)
         {
             prefix.clear();
-            bool double_tap = repeat_candidate && last_hint == e.id;
+            bool repeat = repeat_candidate && last_hint == e.id;
+            uint32_t first_release = last_release;
             last_hint = e.id; last_key = key; awaiting_release = true;
             repeat_candidate = false;
             // Remember who had focus before the press, which may select and focus (WK6).
             uint64_t partner = focused ? focused() : selected;
-            // A double-tap acts at once and never becomes a hold. The focused window's press
-            // waits for release (WK35): a tap then acts, a hold solos it without a first step.
-            // Every other press acts at once (WK6) and may still become a pairing hold (WK36).
-            if (double_tap) { activate(e.id, true); return; }
-            if (partner == e.id) waiting_tap = pending_tap{e.id, key};
+            // Two presses wait for release, so a hold can claim them first: a repeat, which is a
+            // double-tap only if released in time (WK15), and the focused window's press, which a
+            // tap acts and a hold solos without a first step (WK35). Every other press acts at
+            // once (WK6) and may still become a pairing hold (WK36).
+            if (repeat || partner == e.id) waiting_tap = pending_tap{e.id, key, repeat, first_release};
             else activate(e.id, false);
             if (active) hold = pending_hold{e.id, key, time_ms, partner};
             return;
@@ -192,13 +235,16 @@ void alt_mode::release(char key, uint32_t time_ms)
         last_release = time_ms;
         awaiting_release = false;
     }
-    if (waiting_tap && waiting_tap->key == key) act_waiting_tap();
+    if (waiting_tap && waiting_tap->key == key) act_waiting_tap(time_ms);
 }
-void alt_mode::act_waiting_tap()
+void alt_mode::act_waiting_tap(std::optional<uint32_t> released)
 {
     if (!waiting_tap) return;
-    auto id = waiting_tap->id; waiting_tap.reset();
-    if (active) activate(id, false);
+    auto tap = *waiting_tap; waiting_tap.reset();
+    // A double-tap is two releases within the delay (2026-10-07). An interruption does not
+    // supply the repeat's second release, so the pending press acts as an ordinary tap.
+    bool double_tap = tap.repeat && released && uint32_t(*released - tap.first_release) <= double_tap_delay;
+    if (active) activate(tap.id, double_tap);
 }
 void alt_mode::interrupt()
 {
@@ -217,12 +263,17 @@ bool alt_mode::hold_due(uint32_t time_ms)
 {
     if (!active || !hold || uint32_t(time_ms - hold->pressed) < hold_delay) return false;
     auto held = *hold; hold.reset();
-    if (!held.partner) return true; // nothing had focus: nothing to pair with
-    // The hold was this press's gesture: the next press of the hint is never its double-tap,
-    // and its next cycle starts from wherever the hold leaves the window.
-    last_hint = 0; clear_cycle();
-    if (held.partner == held.id) // WK35: the waiting press never acts; the hold is the solo
-    { waiting_tap.reset(); if (solo) solo(held.id); return true; }
+    // The hold was this press's gesture: a waiting press never acts (a repeat's double-tap
+    // expires, 2026-10-07), and the next press of the hint is never its double-tap.
+    waiting_tap.reset(); last_hint = 0;
+    if (!held.partner)
+    {
+        if (hold_declined) hold_declined(held.id, "nothing had focus to pair with");
+        return true;
+    }
+    // Its next cycle starts from wherever the hold leaves the window.
+    clear_cycle();
+    if (held.partner == held.id) { if (solo) solo(held.id); return true; } // WK35
     if (hint_action) hint_action(held.id);
     if (pair) pair(held.id, held.partner);
     return true;

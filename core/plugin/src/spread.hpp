@@ -1,8 +1,7 @@
 #pragma once
-// Spread (docs/spread.md, "Spread and solo"): the pure solver for a solo. One window takes a
-// fixed spot in the center zone; every other center-zone window (an arrival) moves into the
-// periphery, at the real zone scale of wherever it lands; periphery windows (residents) move
-// only when they must, on their own side, never to a larger scale. Standard library only: no
+// Spread (docs/spread.md): the pure solver for solo and gather. Solo places one window in the
+// center zone and sends arrivals into the periphery; gather moves periphery residents inward on
+// their own side. Standard library only: no
 // Wayfire, wlroots or plugin state, so it runs in unit tests, in main-loop slices and later on
 // the plugin's worker.
 //

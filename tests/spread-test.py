@@ -147,6 +147,39 @@ try:
     W, H = out['width'], out['height']
     center_half = W * 33.333 / 200
     def zone_of(x): return 'center' if abs(x - W / 2) <= center_half else ('rail' if abs(x - W / 2) >= W / 2 - W * .02 else 'periphery')
+    # A late event-loop turn can consume the entire optimisation budget before any
+    # placement is ready. Expire it directly, then check the actual frames while held.
+    target, peer = launch('DeadlineSolo'), launch('DeadlinePeer')
+    setup([(peer, W // 2 + 290, H // 2 - 150, 400, 300),
+           (target, W // 2 + 5, H // 2 - 210, 400, 300)], target)
+    target_before, peer_before = geometry(target), geometry(peer)
+    ipc('scottland/spread-state', {'expire_solo': True})
+    alt(True)
+    text = hint(target)['hint'].upper()
+    for letter in text[:-1]:
+        key(letter, True)
+        key(letter, False)
+    last = text[-1]
+    key(last, True)
+    try:
+        peer_after = wait(lambda: geometry(peer) if geometry(peer) != peer_before else None,
+                          what='peer placement while holding the focused hint past the solve deadline')
+        check(geometry(target) == target_before, 'deadline: the held Solo target stays at its frame')
+    finally:
+        key(last, False)
+        key("LEFTALT", False)
+        ipc('scottland/spread-state', {'expire_solo': False})
+        key('ESC', True)
+        key('ESC', False)
+    wait(lambda: not hints()['active'], what='leave Window Mode')
+    check(geometry(peer) == peer_after, 'deadline: peer placement persists after hint release')
+    for child in clients:
+        child.terminate()
+        child.wait(timeout=5)
+    clients.clear()
+    wait(lambda: not any(v['id'] in (target, peer) and v.get('mapped') for v in views()),
+         what='deadline fixture unmapped')
+
     S, A1, A2, R = launch('SoloS'), launch('SoloA1'), launch('SoloA2'), launch('SoloR')
     ids = (S, A1, A2, R)
     scene = [(R, 60, 900, 600, 400), (A1, 700, 100, 600, 450), (A2, 1300, 600, 500, 400), (S, 830, 370, 900, 700)]
@@ -206,9 +239,41 @@ try:
     x1, y1, x2, y2 = footprint(S); pointer((x1 + x2) / 2, (y1 + y2) / 2); time.sleep(.1)
     pad('hold_begin', fingers=3); time.sleep(.75); pad('hold_end', cancelled=False)
     result = wait_solve(n)
-    check(result['purpose'] == 'solo', 'three-finger hold on the focused window solos it', result['purpose'])
+    # A touchpad hold is an offer while the fingers rest (WK39, 2026-10-05); lifting takes it.
+    check(result['purpose'] == 'hold offer', 'three-finger hold on the focused window offers its solo, taken on lift',
+          result['purpose'])
     check_spread('three-finger solo', result, S, (A1, A2), r_before)
     shot('touchpad-solo.png')
+
+    # 2b. Focus race: stay-still behavior excludes whichever window is actually
+    # focused at solve time, even when that differs from the window the hold is soloing. The
+    # three-finger hold captures its partner at hold_begin and only re-checks "is this still the
+    # held window" at the delayed solo, so re-focusing another window in between (before the
+    # delay fires) still solos the originally-held window (S) while the now-focused one (A1) must
+    # stay fixed in place instead of being pushed aside as an ordinary arrival.
+    ipc('wayfire/set-config-options', {'scottland/window_hold_delay': 400})
+    setup(scene, S)
+    a1_before, a2_before = geometry(A1), geometry(A2)
+    n = solves()
+    x1, y1, x2, y2 = footprint(S); pointer((x1 + x2) / 2, (y1 + y2) / 2); time.sleep(.1)
+    pad('hold_begin', fingers=3)
+    time.sleep(.15)
+    ipc('window-rules/focus-view', {'id': A1})
+    time.sleep(.45)  # past the 400 ms delay: the hold already fired on S, not on the new focus
+    pad('hold_end', cancelled=False)
+    result = wait_solve(n)
+    check(result['purpose'] == 'solo', 'focus race: the hold still produces a solo solve', result['purpose'])
+    settle(ids)
+    check(zone_of(center(S)[0]) == 'center' and abs(layout(S)['applied_scale'] - 1) < .01,
+          'focus race: the hold solos the window it began on (S), not the later focus (A1)',
+          f'S zone {zone_of(center(S)[0])}')
+    check(geometry(A1) == a1_before,
+          'focus race: the window focused at solve time (A1) stays fixed, even though it is not the solo target',
+          f'{a1_before} -> {geometry(A1)}')
+    check(geometry(A2) != a2_before and zone_of(center(A2)[0]) == 'periphery',
+          'focus race: a window that is neither the target nor the live focus still arrives normally',
+          f'{a2_before} -> {geometry(A2)}')
+    ipc('wayfire/set-config-options', {'scottland/window_hold_delay': 500}); time.sleep(.3)
 
     # A Super drag of a window, for the ordinary drop below.
     def start_drag(id, to):
@@ -253,7 +318,7 @@ try:
     running = wait(lambda: (lambda state: state if state['running'] and state['running_slices'] > 3 else None)(spread()),
         5, 'solo before gather')
     check(running['running'], 'queue: solo is in flight before Gather is pressed')
-    key('SPACE', True); key('SPACE', False)
+    key('BACKSLASH', True); key('BACKSLASH', False)
     wait(lambda: not spread()['running'] and solves() >= before + 2, 30, 'solo followed by Gather')
     queued_gather = spread()
     check(queued_gather['solves'] == before + 2 and queued_gather['last'].get('purpose') == 'gather' and

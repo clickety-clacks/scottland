@@ -3,22 +3,61 @@ name: scottland-omarchy
 description: >-
   Guidance for Scottland running on Omarchy beside Hyprland. Read with the scottland skill for
   imported shortcuts and their override report, moving displaced shortcuts, using hyprctl and the
-  Omarchy shell in Scottland, switching desktops, Omarchy themes, and adapter compatibility.
+  Omarchy shell in Scottland, switching desktops, Omarchy themes, and adapter compatibility. Read it
+  before running `omarchy update` or any Omarchy upgrade on a machine with Scottland installed.
 ---
 
 # Scottland on Omarchy
 
 The `scottland-omarchy` package lets Scottland run on Omarchy beside Hyprland. Read the
 `scottland` skill first: everything there holds. This skill covers only what the adapter adds or
-changes. The adapter does not modify Hyprland or uwsm. Its per-user setup adds entries to Omarchy's
-user menu extension and installs its shipped themes; Omarchy's stock shell and scripts run
-unmodified inside Scottland. Rerun `scottland-omarchy-setup` after each adapter package upgrade:
-a package upgrade alone does not update the user's menu extension or check the pinned screen-sharing
-portal. Setup preserves existing same-named themes.
+changes. The adapter does not modify Hyprland or uwsm. Its per-user setup adds entries to the user's
+menu extension and installs its shipped themes. The stock Omarchy shell remains in use, and its
+installed scripts are not edited. Inside Scottland only, the shell launch path places adapter-owned
+compatibility commands first; currently this makes the workspace-layout action report that layout
+cycling is unavailable instead of showing a misleading Hyprland-reload notice. Rerun
+`scottland-omarchy-setup` after each adapter package upgrade: a package upgrade alone does not update
+The user's menu extension or check the pinned screen-sharing portal. Setup preserves existing
+same-named themes.
 
 Inside Scottland, `XDG_CURRENT_DESKTOP` starts with `Scottland`; `scottland-exec --list` lists
 running Scottland sessions. An empty list does not establish which desktop is currently active;
 check the session manager before advising about the active session.
+
+## Before updating Omarchy
+
+**Run `scottland-compat --next --json` before `omarchy update`, every time.** It checks the Omarchy
+version the update would install against the versions Scottland has been tested with.
+
+| Exit | Meaning | Do |
+|---|---|---|
+| 0 | Supported | Go ahead with the update. |
+| 1 | Not supported | Follow `action`, below. |
+| 2 | Could not tell | Don't update yet. Tell the user `reason`; retry, or ask at `help`. |
+
+| `action` | Do |
+|---|---|
+| `upgrade_scottland` | Run `command`: the update installs a newer Scottland that supports it, then rerun `scottland-omarchy-setup`. |
+| `wait` | Don't update. Tell the user Scottland hasn't been tested with that version and their desktop keeps working as it is. |
+| `upgrade_omarchy` | The installed Omarchy is too old for Scottland. Offer to run `command`. |
+| `report` | The check itself failed; see `reason`. |
+
+`scottland-compat --target 4.7` checks any version, and no option checks the installed one.
+
+If the update is run anyway, it stops before changing anything, because `scottland-omarchy`
+conflicts with Omarchy versions it hasn't been tested with. In a terminal it then asks **Remove
+scottland-omarchy? [y/N]**. This is the user's decision, never yours:
+
+- **No** stops the update. Nothing changes. All other system updates wait too.
+- **Yes** removes Scottland's Omarchy adapter and updates. The machine returns to plain Omarchy.
+  Once a Scottland that supports the new version is out, install it again.
+
+Don't get around the stop with `IgnorePkg`, `pacman -Rdd` or `--nodeps`: they leave a partly
+updated system. To undo an Omarchy update that has already happened, see `omarchy snapshot`.
+
+The supported versions are listed in `/usr/lib/scottland/compat.json`, and in the repository at
+[`omarchy/compat.json`](https://github.com/clickety-clacks/scottland/blob/0.4/omarchy/compat.json).
+Its `blocked` entries name older Scottland releases that must be upgraded first.
 
 ## Which file to change
 
