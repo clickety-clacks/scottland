@@ -118,14 +118,14 @@ user = 'greeter'
     command("bin/gdbus", "exit 0")
     command("bin/omarchy-notification-send", 'echo "$*"')
     command("bin/omarchy-version", "echo 4.6.0-1")
-    (root / "supported-series").write_text("4.5\n4.6\n")
     (root / "config-failed").write_text("scottland-projection\n")
     compat = (ROOT / "omarchy/libexec/scottland-omarchy-compat").read_text()
     compat = compat.replace("/var/lib/scottland/greetd-selection", "/test/selection")
     compat = compat.replace("/run/scottland-greetd/config-failed", "/test/config-failed")
-    (root / "notice").write_text(compat.replace('series_file=$script_dir/../supported-series',
-                                                'series_file=/test/supported-series'))
+    (root / "notice").write_text(compat)
     (root / "notice").chmod(0o755)
+    # Beside the notice, as in libexec. Omarchy is supported here: the projection is what failed.
+    command("scottland-compat", "exit 0")
 
     subprocess.run([
         "bwrap", "--unshare-all", "--die-with-parent", "--clearenv",

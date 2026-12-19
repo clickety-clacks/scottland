@@ -182,6 +182,7 @@ Specified in windowing-keys.md WK36 and WP1.
 | 10-06 | Agent skills: the core `scottland` skill covers Scottland itself and stands alone. product owner: "this should definitely cover scottland specific things. also it should probably not recommend omarchy-related things"; "in the distro scottland stands alone". | E6 |
 | 10-09 | Translate Omarchy’s existing screensaver window rule so only org.omarchy.screensaver opens fullscreen in Scottland; preserve ordinary windows, keep Omarchy unmodified, and document untranslated focus/cursor rules. Physical-screen acceptance follows merge. | the user’s make-full-screen choice, AG19, adapter L2 |
 | 10-13 | Confirm AG19 question 4 after observing the Omarchy screensaver open windowed in Scottland 0.3: the mapped `org.omarchy.screensaver` must open fullscreen, while ordinary windows remain windowed. Keep Omarchy unmodified; leave focus and cursor rules untranslated. | the user’s direct ruling, AG19 question 4, `tests/omarchy-shim-test.py`, adapter L2 |
+| 12-19 | An Omarchy version Scottland has not been tested with stops the update, with the choice to remove Scottland and continue. Scottland supports the current and previous Omarchy series. | O37, O38 |
 
 ## System tools (core/tools)
 

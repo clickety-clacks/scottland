@@ -1,0 +1,16 @@
+{
+  "schema": 1,
+  "supported": [
+    {"series": "4.5", "tested": "4.5.0-3"},
+    {"series": "4.6", "tested": "4.6.1-1", "min_scottland": "0.4.18"}
+  ],
+  "blocked": [
+    {
+      "omarchy": "4.6",
+      "scottland_below": "0.4.18",
+      "reason": "Omarchy 4.6 replaces the SDDM login manager with greetd, which earlier Scottland releases cannot start from.",
+      "action": "upgrade_scottland"
+    }
+  ],
+  "help": "https://github.com/clickety-clacks/scottland/issues"
+}

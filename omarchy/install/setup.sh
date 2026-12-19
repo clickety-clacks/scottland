@@ -26,9 +26,11 @@ if ! disable_output=$(omarchy plugin disable scottland.install 2>&1); then
     exit 1
   fi
 fi
+compat=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)/compat.json
+supported=$(jq -r '[.supported[].series] | join(" and ")' "$compat")
 architecture=$(uname -m)
 if [[ $architecture != x86_64 ]]; then
-  echo "The public installer currently serves Omarchy 4.5 and 4.6 on x86_64."
+  echo "The public installer currently serves Omarchy $supported on x86_64."
   echo "The signed repository does not currently provide aarch64 Scottland packages."
   echo "Your architecture is $architecture; this guide will not run the x86_64 package transaction."
   echo "No signing key or package configuration has been changed."
@@ -39,8 +41,9 @@ fi
 
 omarchy_package=$(pacman -Q omarchy 2>/dev/null || true)
 omarchy_version=${omarchy_package#omarchy }
-if [[ ! $omarchy_version =~ ^4\.[56]\.[0-9]+-[0-9.]+$ ]]; then
-  echo "Supported: Omarchy 4.5 and 4.6 on x86_64. Found: ${omarchy_version:-no Omarchy package}."
+if [[ ! $omarchy_version =~ ^([0-9]+\.[0-9]+)\.[0-9]+-[0-9.]+$ ]] ||
+   ! jq -e --arg series "${BASH_REMATCH[1]}" 'any(.supported[]; .series == $series)' "$compat" >/dev/null; then
+  echo "Supported: Omarchy $supported on x86_64. Found: ${omarchy_version:-no Omarchy package}."
   echo "This installer stops here. No signing key or system packages have been changed."
   echo "https://github.com/clickety-clacks/scottland#install-and-upgrade-on-omarchy"
   exit 0
@@ -66,9 +69,9 @@ STOCK
   exit 0
 fi
 
-cat <<'INTRO'
+cat <<INTRO
 Scottland signed package setup
-Public signed packages: Omarchy 4.5 and 4.6 on x86_64.
+Public signed packages: Omarchy $supported on x86_64.
 
 This installs the desktop, its Omarchy adapter and matching themes from Scottland's
 signed package repository at gooarchy.com. Signed Scottland packages currently

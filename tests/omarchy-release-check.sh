@@ -3,7 +3,7 @@
 set -euo pipefail
 
 repo=${GITHUB_REPOSITORY:?}
-last=$(cat omarchy/tested-release)
+last=v$(jq -r '.supported | max_by(.series | split(".") | map(tonumber)) | .tested | sub("-.*"; "")' omarchy/compat.json)
 [[ $last =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "invalid tested release: $last" >&2; exit 2; }
 mkdir -p build/omarchy-release-check
 

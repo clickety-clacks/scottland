@@ -7,7 +7,7 @@ ever lost and nothing barges in on you. When something needs you it glows, and y
 when you are ready.
 
 **[Install Scottland on Omarchy](#install-and-upgrade-on-omarchy)** from Scottland’s signed
-package repository. Current Omarchy support is 4.5 on x86_64. Your Omarchy installation
+package repository. Current Omarchy support is 4.5 and 4.6 on x86_64. Your Omarchy installation
 stays in place; Scottland is an additional desktop you can choose from Omarchy’s
 **System > Switch Desktop** menu. On Omarchy 4.5 and 4.6 x86_64, **Add Plugin** accepts this
 repository’s URL; enable **Scottland Setup** to open the visible guide. Adding the entry alone
@@ -287,6 +287,14 @@ after a failed update. The archive setup above is specific to its stated baselin
    ```
 6. Save your work, then select **Scottland** in **Omarchy menu > System > Switch Desktop**.
    You can also open the switch dialog with `scottland-switch`. Switching closes the current desktop and its windows.
+
+**Before updating Omarchy,** run `scottland-compat --next`. It says whether Scottland has been
+tested with the Omarchy version you would get, and what to do if not (`--json` for agents; exit
+status 0 supported, 1 not supported, 2 could not tell). If you update anyway, an untested version
+stops `omarchy update` before it changes anything, and all other system updates wait with it. In a
+terminal you are asked whether to remove `scottland-omarchy`: answer **n** to stay on your current
+Omarchy with Scottland, or **y** to remove Scottland’s adapter and update to plain Omarchy. The
+supported versions are in [`omarchy/compat.json`](omarchy/compat.json).
 
 A package upgrade does not replace code already loaded by a running Wayfire
 session. Enter a new Scottland session to use the new package, or use
