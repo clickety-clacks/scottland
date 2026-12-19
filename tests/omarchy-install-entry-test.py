@@ -23,9 +23,11 @@ class InstallEntryTests(unittest.TestCase):
             log = root / "commands.log"
             # The archive installer has its own VM proof. Observe the local handoff
             # without duplicating its package list or exercising system package tools.
-            guide = root / "setup.sh"
+            (root / "install").mkdir()
+            guide = root / "install/setup.sh"
             guide.write_bytes((REPO / "omarchy/install/setup.sh").read_bytes())
-            (root / "stock-4.5.sh").write_text(
+            (root / "compat.json").write_bytes((REPO / "omarchy/compat.json").read_bytes())
+            (root / "install/stock-4.5.sh").write_text(
                 '#!/bin/bash\nprintf "stock-4.5 handoff\\n" >>"$COMMAND_LOG"\n'
                 'exit "$STOCK_STATUS"\n')
             for command in ("omarchy", "curl", "gpg", "sudo", "sudoedit", "pacman",

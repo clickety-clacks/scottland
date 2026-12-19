@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Exercise scheduled release pass/fail decisions without GitHub mutations."""
+import json
 import os
 import subprocess
 import tempfile
@@ -13,8 +14,9 @@ def exercise(audit_passes, release, existing_issue=False):
     with tempfile.TemporaryDirectory(prefix="scottland-release-check-") as tmp:
         work = Path(tmp)
         (work / "omarchy").mkdir()
-        (work / "omarchy/tested-release").write_text("v4.5.0\n")
-        (work / "omarchy/supported-series").write_text("4.5\n")
+        compat = json.dumps({"supported": [{"series": "4.5", "tested": "4.5.0-3"},
+                                           {"series": "4.0", "tested": "4.0.6-1"}]})
+        (work / "omarchy/compat.json").write_text(compat)
         (work / "packaging/arch").mkdir(parents=True)
         (work / "packaging/arch/PKGBUILD").write_text("pkgver=0.4.5\npkgrel=1\n")
         bin_dir = work / "bin"
@@ -60,8 +62,7 @@ exit "${AUDIT_STATUS:?}"
         result = subprocess.run(["bash", str(SCRIPT)], cwd=work, env=env,
                                 text=True, capture_output=True, timeout=15)
         calls = log.read_text()
-        assert (work / "omarchy/tested-release").read_text() == "v4.5.0\n"
-        assert (work / "omarchy/supported-series").read_text() == "4.5\n"
+        assert (work / "omarchy/compat.json").read_text() == compat
         assert "pkgrel=1\n" in (work / "packaging/arch/PKGBUILD").read_text()
         assert "gh pr" not in calls and "git push" not in calls, calls
         if audit_passes:

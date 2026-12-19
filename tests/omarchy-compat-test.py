@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Exercise session admission and return to Omarchy with disposable command stand-ins."""
+"""Exercise session admission, the version command and the package cap with disposable command stand-ins."""
+import json
 import os
 import subprocess
 import tempfile
@@ -10,9 +11,15 @@ with tempfile.TemporaryDirectory(prefix="scottland-compat-") as scratch:
     base = Path(scratch)
     hooks = base / "data/scottland/dev"
     (hooks / "libexec").mkdir(parents=True)
-    (hooks / "libexec/scottland-omarchy-compat").symlink_to(
-        ROOT / "omarchy/libexec/scottland-omarchy-compat")
-    (hooks / "supported-series").write_text("4.5\n")
+    for name in ("scottland-omarchy-compat", "scottland-compat"):
+        (hooks / "libexec" / name).symlink_to(ROOT / "omarchy/libexec" / name)
+
+    def support(*series):
+        (hooks / "compat.json").write_text(json.dumps({
+            "schema": 1, "help": "https://example.org/help",
+            "supported": [{"series": item, "tested": f"{item}.0-1"} for item in series]}))
+
+    support("4.5")
     bin_dir = base / "bin"
     bin_dir.mkdir()
     calls = base / "calls"
@@ -80,7 +87,7 @@ with tempfile.TemporaryDirectory(prefix="scottland-compat-") as scratch:
     assert result.returncode == 1 and "notify -u critical" in calls.read_text(), result
     assert "pkexec " not in calls.read_text(), "unsupported switch altered the session"
 
-    (hooks / "supported-series").write_text("4.5\n4.6\n")
+    support("4.5", "4.6")
     for version in ("4.6.3-1", "4.6.0rc1-2", "4.6.0-rc1"):
         result, invoked = run(launcher, version)
         assert result.returncode == 0 and "wayfire " in invoked and "pkexec " not in invoked, (result, invoked)
@@ -88,4 +95,73 @@ with tempfile.TemporaryDirectory(prefix="scottland-compat-") as scratch:
     result, invoked = run(launcher, "dev (1234567)")
     assert result.returncode == 0 and "scottland-session-helper fallback 42" in invoked and "wayfire " not in invoked, (result, invoked)
 
-print("Omarchy 4.5 patch starts Scottland; unsupported login and switch return to working Omarchy")
+    # The version command: the package repositories are stand-ins, the decision is real.
+    command("checkupdates", 'test -z "$OFFERED" || printf "%s\\n" "$OFFERED"\nexit "${UPDATES_STATUS:-0}"')
+    command("pacman", """
+case "$1 $*" in
+  -Q*) echo "scottland-omarchy 1-1" ;;
+  -Si*) test -n "$AVAILABLE" || exit 1
+        printf 'Version         : %s\\nConflicts With  : %s\\n' $AVAILABLE ;;
+esac""")
+
+    def ask(*options, installed="4.6.1-1", offered="", available="", **extra):
+        version_file.write_text(installed + "\n")
+        result = subprocess.run([str(hooks / "libexec/scottland-compat"), "--json", *options],
+                                env={**env, "OFFERED": offered, "AVAILABLE": available, **extra},
+                                text=True, capture_output=True, timeout=15)
+        report = json.loads(result.stdout)
+        return (result.returncode, report["supported"], report["action"], report["command"]), report
+
+    for expected, options, setup in (
+        ((0, True, "none", None), (), {}),
+        ((0, True, "none", None), ("--target", "4.5"), {}),
+        ((1, False, "wait", None), ("--target", "4.7"), {}),
+        ((1, False, "wait", None), ("--target", "4.10.0-1"), {}),
+        ((1, False, "wait", None), ("--target", "4.7.0rc1-1"), {}),
+        ((1, False, "upgrade_omarchy", "omarchy update"), (), {"installed": "4.0.6-1"}),
+        ((2, None, "report", None), (), {"installed": "dev (1234567)"}),
+        ((2, None, "report", None), ("--target", "next"), {}),
+        # What omarchy update offers: nothing, a patch, an untested series, and that series
+        # together with a newer Scottland that allows it, or one that does not.
+        ((0, True, "none", None), ("--next",), {"UPDATES_STATUS": "2"}),
+        ((0, True, "none", None), ("--next",), {"offered": "omarchy 4.6.1-1 -> 4.6.2-1"}),
+        ((0, True, "none", None), ("--next",), {"offered": "omarchy-settings 4.6.1-1 -> 4.7.0-1"}),
+        ((1, False, "wait", None), ("--next",), {"offered": "omarchy 4.6.1-1 -> 4.7.0-1"}),
+        ((1, False, "upgrade_scottland", "omarchy update"), ("--next",),
+         {"offered": "omarchy 4.6.1-1 -> 4.7.0-1", "available": "2-1 omarchy>=4.8"}),
+        ((1, False, "wait", None), ("--next",),
+         {"offered": "omarchy 4.6.1-1 -> 4.7.0-1", "available": "2-1 omarchy>=4.7"}),
+        ((1, False, "wait", None), ("--next",),
+         {"offered": "omarchy 4.6.1-1 -> 4.7.0-1", "available": "2-1 None"}),
+        ((2, None, "report", None), ("--next",), {"UPDATES_STATUS": "1"}),
+    ):
+        answer, report = ask(*options, **setup)
+        assert answer == expected, (options, setup, answer, report)
+        assert report["reason"] and report["help"] == "https://example.org/help", report
+        assert report["supported_series"] == ["4.5", "4.6"], report
+
+    (hooks / "compat.json").write_text("{")
+    answer, report = ask()
+    assert answer == (2, None, "report", None) and "compat.json" in report["reason"], report
+    result, invoked = run(launcher, "4.6.1-1")
+    assert "scottland-session-helper fallback 42" in invoked and "wayfire " not in invoked, (result, invoked)
+
+    # The built adapter package refuses exactly the series after the newest supported one, and
+    # carries the command and the list it reads.
+    package = base / "package"
+    staged = subprocess.run(
+        ["bash", "-eu", "-c", 'startdir="$1/packaging/arch"; pkgdir="$2"; pkgname=scottland-omarchy\n'
+         'source "$startdir/PKGBUILD"; pkgname=scottland-omarchy; package_scottland-omarchy\n'
+         'printf "%s\\n" "${conflicts[@]}"', "stage", str(ROOT), str(package)],
+        text=True, capture_output=True, timeout=60)
+    assert staged.returncode == 0, staged
+    shipped = json.loads((package / "usr/lib/scottland/compat.json").read_text())
+    major, minor = max(tuple(map(int, row["series"].split("."))) for row in shipped["supported"])
+    assert staged.stdout.splitlines() == [f"omarchy>={major}.{minor + 1}"], staged.stdout
+    for target, status in ((f"{major}.{minor}", 0), (f"{major}.{minor + 1}", 1)):
+        result = subprocess.run([str(package / "usr/bin/scottland-compat"), "--target", target],
+                                env=env, text=True, capture_output=True, timeout=15)
+        assert result.returncode == status, result
+
+print("Omarchy 4.5 patch starts Scottland; unsupported login and switch return to working Omarchy; "
+      "the version command and package cap agree on what is supported")
