@@ -1,34 +1,69 @@
 #!/bin/bash
-# Check the installed Omarchy series before handing a session to Scottland.
-# scottland-compat decides; this adds the session fallback and its notices.
+# Check the installed Omarchy series before handing a session to Scottland, and warn before an
+# update to one Scottland has not been tested with.
+# scottland-compat decides; this adds the session fallback and the notices.
 set -euo pipefail
 
 script_dir=$(cd -- "$(dirname -- "$0")" && pwd)
-version=$(omarchy-version 2>/dev/null || true)
+state=${XDG_STATE_HOME:-$HOME/.local/state}/scottland
+# Omarchy shows about two lines of a notice, so $message stays short; Details has the rest.
+title='Scottland did not start'
+message= details=
 
-message="Scottland cannot start with Omarchy ${version:-unknown}. Omarchy is running."
+# ask [scottland-compat option...]: sets $answer, and returns scottland-compat's exit status.
+ask() {
+  answer=$("$script_dir/scottland-compat" --json "$@" 2>/dev/null)
+}
+
+field() {
+  jq -r --arg name "$1" '.[$name] // empty' <<<"$answer" 2>/dev/null || true
+}
+
+explain() {
+  local series
+  series=$(series_of "$(field target)")
+  case $(field action) in
+    upgrade_scottland) message="It hasn't been tested with Omarchy $series. Nothing is lost; run omarchy update to get one that has." ;;
+    wait) message="It hasn't been tested with Omarchy $series. Nothing is lost; we'll tell you when it's ready." ;;
+    upgrade_omarchy) message="It needs a newer Omarchy than $series. Nothing is lost; run omarchy update to use Scottland." ;;
+    none) message='It could not prepare the Omarchy login. Nothing is lost, and Omarchy is running.' ;;
+    *) message='It could not check the Omarchy version. Nothing is lost, and Omarchy is running.' ;;
+  esac
+}
+
+series_of() {
+  grep -oE '^[0-9]+\.[0-9]+' <<<"$1" || true
+}
+
+# show <omarchy-notification-send option...>: $title and $message, with a button for the full answer.
+show() {
+  omarchy-notification-send -u critical "$@" "$title" "$message" \
+    --action Details omarchy-launch-floating-terminal-with-presentation scottland-compat $details ';' true
+}
 
 notify() {
-  printf '%s\n' "$message" >&2
+  printf '%s. %s\n' "$title" "$message" >&2
   # Compatibility notices describe this attempt and should not be restored on login.
-  if command -v omarchy-notification-send >/dev/null &&
-     omarchy-notification-send -u critical -t 15000 --transient 'Scottland compatibility' "$message"; then
+  if command -v omarchy-notification-send >/dev/null && show -t 15000 --transient; then
     return
   fi
-  if command -v notify-send >/dev/null && notify-send -u critical -t 15000 -h boolean:transient:true 'Scottland compatibility' "$message"; then
+  if command -v notify-send >/dev/null && notify-send -u critical -t 15000 -h boolean:transient:true "$title" "$message"; then
     return
   fi
   if command -v omarchy-osd >/dev/null; then
-    omarchy-osd -m "$message" -d 15000
+    omarchy-osd -m "$title. $message" -d 15000
   fi
 }
 
 case ${1:---check} in
   --check)
-    "$script_dir/scottland-compat" >/dev/null 2>&1 && exit 0
-    printf '%s\n' "$message" >&2
+    ask && exit 0
+    explain
+    printf '%s. %s\nRun scottland-compat for details.\n' "$title" "$message" >&2
     exit 1 ;;
   --notify)
+    ask || true
+    explain
     notify ;;
   --notify-in-session)
     # A fallback notice belongs to the recovered authenticated login only.
@@ -38,7 +73,48 @@ case ${1:---check} in
       sddm-autologin|omarchy-login) ;;
       *) exit 0 ;;
     esac
+    ask || true
+    explain
     notify ;;
+  --notify-offered)
+    # Daily, from scottland-compat-notice.timer. One warning for each untested version offered, and
+    # one notice when Scottland supports it. $waiting is the version last found unsupported.
+    ask --next || true
+    installed=$(field installed) offered=$(field target) action=$(field action)
+    # No offer could be read, for example offline: fail, so the service tries again.
+    [[ -z $installed || -n $offered ]] || { field reason >&2; exit 1; }
+    waiting=$(cat -- "$state/compat-waiting" 2>/dev/null || true)
+    series=$(series_of "$offered")
+    title=
+    case $action in
+      wait)
+        [[ $waiting != "$offered" ]] || exit 0
+        # Already on an unsupported version: the refusal says so when Scottland is chosen.
+        if "$script_dir/scottland-compat" >/dev/null 2>&1; then
+          title="Wait before updating to Omarchy $series"
+          message="Scottland isn't tested with it yet. Your desktop keeps working as it is. We'll tell you when it's ready."
+        fi
+        waiting=$offered ;;
+      upgrade_scottland|none)
+        [[ -n $waiting ]] || exit 0
+        if [[ $action == upgrade_scottland || $offered != "$installed" ]]; then
+          title="Scottland is ready for Omarchy $series"
+          message="Run omarchy update when you like, and you can use Scottland with it."
+        elif ! "$script_dir/scottland-compat" --target "$waiting" >/dev/null 2>&1; then
+          exit 0  # the offer is gone for now
+        fi
+        waiting= ;;
+      *) exit 0 ;;
+    esac
+    if [[ -n $title ]]; then
+      gdbus wait --session --timeout 20 org.freedesktop.Notifications
+      # An earlier warning stays until dismissed, and no longer holds.
+      omarchy-notification-dismiss 'Wait before updating to Omarchy' || true
+      details=--next
+      show
+    fi
+    mkdir -p -- "$state"
+    printf '%s\n' "$waiting" >"$state/compat-waiting" ;;
   --notify-projection-failure)
     selection=/var/lib/scottland/greetd-selection
     [[ -r $selection ]] || exit 0
@@ -53,7 +129,6 @@ case ${1:---check} in
     "$failed" || exit 0
     sid=$(loginctl show-user "$UID" -p Display --value 2>/dev/null) || exit 0
     [[ -n $sid && $(loginctl show-session "$sid" -p Service --value 2>/dev/null) == omarchy-login ]] || exit 0
-    state="${XDG_STATE_HOME:-$HOME/.local/state}/scottland"
     recovered=$state/greetd-recovered
     [[ ! -r $recovered || $(<"$recovered") != "$selected" ]] || exit 0
     gdbus wait --session --timeout 20 org.freedesktop.Notifications || true
@@ -61,11 +136,10 @@ case ${1:---check} in
     [[ $(<"$selection") == "$selected" ]] || exit 0
     mkdir -p -- "$state"
     printf '%s\n' "$selected" >"$recovered"
-    if "$0" --check 2>/dev/null; then
-      message="Scottland could not prepare the Omarchy login. Omarchy is running."
-    fi
+    ask || true
+    explain
     notify ;;
   --fallback)
     exec pkexec /usr/lib/scottland/scottland-session-helper fallback "${XDG_SESSION_ID:-}" ;;
-  *) printf 'usage: %s --check|--notify|--notify-in-session <id>|--fallback\n' "$0" >&2; exit 2 ;;
+  *) printf 'usage: %s --check|--notify|--notify-in-session <id>|--notify-offered|--fallback\n' "$0" >&2; exit 2 ;;
 esac

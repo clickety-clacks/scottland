@@ -117,18 +117,21 @@ def check(args):
         report["action"] = "none"
         report["reason"] = f"Scottland supports Omarchy {target} (tested with {report['tested']})."
         return 0, report
-    report["reason"] = f"This Scottland does not support Omarchy {target}. It supports {listed}."
+    report["reason"] = f"This Scottland does not support Omarchy {target}. It has only been tested with {listed}."
     if wanted < max(supported):
         report["action"], report["command"] = "upgrade_omarchy", "omarchy update"
         report["reason"] += " Update Omarchy to use Scottland."
     elif newer_scottland_supports(wanted, database):
         report["action"], report["command"] = "upgrade_scottland", "omarchy update"
-        report["reason"] += " A newer Scottland does; omarchy update installs both together."
+        report["reason"] += (" A newer Scottland does. Run omarchy update to install it, then switch to Scottland again."
+                             if report["installed"] == target else
+                             " A newer Scottland does; omarchy update installs both together.")
     else:
         report["action"] = "wait"
         report["reason"] += " No newer Scottland that does was found in your package repositories."
-        if report["installed"] != target:
-            report["reason"] += " Wait before updating Omarchy; your desktop keeps working."
+        report["reason"] += (" Keep using Omarchy; a notice will tell you when Scottland is ready."
+                             if report["installed"] == target else
+                             " Wait before updating Omarchy; your desktop keeps working.")
     return 1, report
 
 
