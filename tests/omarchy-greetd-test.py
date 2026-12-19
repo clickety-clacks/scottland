@@ -125,7 +125,7 @@ user = 'greeter'
     (root / "notice").write_text(compat)
     (root / "notice").chmod(0o755)
     # Beside the notice, as in libexec. Omarchy is supported here: the projection is what failed.
-    command("scottland-compat", "exit 0")
+    command("scottland-compat", "echo '{\"action\": \"none\"}'")
 
     subprocess.run([
         "bwrap", "--unshare-all", "--die-with-parent", "--clearenv",
@@ -154,7 +154,7 @@ user = 'greeter'
             test -z "$(/test/notice --notify-projection-failure)"
             export TEST_SERVICE=omarchy-login
             result=$(/test/notice --notify-projection-failure 2>/dev/null)
-            [[ "$result" == *"Scottland could not prepare the Omarchy login"* ]]
+            [[ "$result" == *"It could not prepare the Omarchy login"* ]]
             test -z "$(/test/notice --notify-projection-failure)"
         """,
     ], check=True)

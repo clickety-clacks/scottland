@@ -290,7 +290,8 @@ after a failed update. The archive setup above is specific to its stated baselin
 
 **Before updating Omarchy,** run `scottland-compat --next`. It says whether Scottland has been
 tested with the Omarchy version you would get, and what to do if not (`--json` for agents; exit
-status 0 supported, 1 not supported, 2 could not tell). If you update anyway, an untested version
+status 0 supported, 1 not supported, 2 could not tell). Scottland also checks once a day, and shows
+a notice if the version on offer is untested and another when it is ready. If you update anyway, an untested version
 stops `omarchy update` before it changes anything, and all other system updates wait with it. In a
 terminal you are asked whether to remove `scottland-omarchy`: answer **n** to stay on your current
 Omarchy with Scottland, or **y** to remove Scottland’s adapter and update to plain Omarchy. The
