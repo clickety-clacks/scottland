@@ -30,11 +30,14 @@ with tempfile.TemporaryDirectory(prefix="scottland-sddm-fallback-") as scratch:
     command("systemctl", """\
 case "$*" in
   "stop sddm") test ! -e /etc/sddm.conf.d/zzzz-scottland-once.conf ;;
+  "reset-failed sddm") touch "$FIXTURE/reset" ;;
   "start sddm")
+    rm "$FIXTURE/reset"
     for file in /etc/sddm.conf.d/*.conf; do cat "$file"; done >"$FIXTURE/effective"
     touch "$FIXTURE/started"
     test "${SCENARIO}" != start-failed ;;
   "restart sddm")
+    rm "$FIXTURE/reset"
     test ! -L /etc/sddm.conf.d/zzzz-scottland-once.conf
     touch "$FIXTURE/recovered" ;;
   *is-active*) exit 1 ;;

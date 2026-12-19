@@ -97,11 +97,18 @@ stop_user_session_targets() {
   done
 }
 
+# SDDM's unit refuses a third start within 30 seconds, which would leave no desktop. Forget the
+# earlier starts before each deliberate one; the unit's own limit still covers crashes.
+forget_sddm_starts() {
+  systemctl reset-failed sddm 2>/dev/null || true
+}
+
 cleanup_fallback() {
   rm -f -- "$fallback_conf" "$runtime/login.conf"
   rmdir -- "$runtime"
   if ((recover_sddm)); then
     echo "Scottland: restoring SDDM with its normal configuration" >&2
+    forget_sddm_starts
     systemctl restart sddm
   fi
 }
@@ -125,6 +132,7 @@ fallback_relogin() {
   systemctl stop sddm
   stop_user_session_targets
   ln -sfn "$runtime/login.conf" "$fallback_conf"
+  forget_sddm_starts
   systemctl start sddm
 
   # The autologin PAM session confirms SDDM has consumed the configuration.
@@ -172,6 +180,9 @@ if [[ ${1:-} == relogin || ${1:-} == fallback-relogin ]]; then
     # its runfile; clear it so the restarted greetd signs the user into the target without a
     # password, as at boot. With autologin off there is no entry and the login screen shows.
     rm -f /run/greetd.run
+  fi
+  if [[ $manager == sddm ]]; then
+    forget_sddm_starts
   fi
   systemctl start "$manager"
   exit 0

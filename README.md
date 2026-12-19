@@ -206,7 +206,7 @@ yourself unless they ask you to, because it closes everything they have open.
 Scottland’s signed package repository is hosted by Gooarchy. The [latest signed repository
 release](https://github.com/clickety-clacks/gooarchy/releases/latest)
 includes the matched packages
-`scottland` and `scottland-omarchy` (0.4.18-9 as of 2026-12-19). The adapter
+`scottland` and `scottland-omarchy` (0.4.18, build r1986, as of 2026-12-19). The adapter
 requires the matching core version. The associated `gooarchy-flavorings` package
 is 0.2.2-1. The current Omarchy adapter supports Omarchy 4.5 and 4.6 on x86_64. The repository
 publishes Scottland core (`scottland`) for x86_64 only. On other Omarchy versions the packages
@@ -219,12 +219,12 @@ setup and switch instructions.
 
 **Stock x86_64 Omarchy 4.5.0-3:** Scottland Setup uses the [tested signed-archive script](omarchy/install/stock-4.5.sh)
 to install without a full system update or adding a repository to `pacman.conf`. It installs the signed
-0.4.18-9 archives attached to the [v0.4.18-rc3 pre-release](https://github.com/clickety-clacks/scottland/releases/tag/v0.4.18-rc3). For manual setup,
+0.4.18 archives (build r1986) attached to the [v0.4.18-rc4 pre-release](https://github.com/clickety-clacks/scottland/releases/tag/v0.4.18-rc4). For manual setup,
 download and inspect that script at the pinned commit, then run it:
 
 ```sh
 curl --fail --location --output stock-4.5.sh \
-  https://raw.githubusercontent.com/clickety-clacks/scottland/2cee74738361e69aebf7f43861c83553a0bac678/omarchy/install/stock-4.5.sh
+  https://raw.githubusercontent.com/clickety-clacks/scottland/ad4544a7842256325a752b953cd14518318e1817/omarchy/install/stock-4.5.sh
 less stock-4.5.sh
 bash stock-4.5.sh
 ```
