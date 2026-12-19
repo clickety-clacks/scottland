@@ -27,7 +27,12 @@ jobs:
           FROM archlinux:base-devel
           RUN pacman -Syu --noconfirm --needed git lua python
           DOCKERFILE
+      - name: Open a test issue for each new release and release candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash tests/omarchy-session-scan.sh
       - name: Audit each new release and propose tested series
+        if: ${{ !cancelled() }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: bash tests/omarchy-release-check.sh
