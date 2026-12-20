@@ -50,9 +50,13 @@ fi
 
 repo=${GITHUB_REPOSITORY:?}
 last=v$(jq -r '.supported | max_by(.series | split(".") | map(tonumber)) | .tested | sub("-.*"; "")' omarchy/compat.json)
+# $last may have no tag upstream, so add it before sorting; the report then starts from the tag before it.
 # "~" makes sort put a candidate before its release.
-mapfile -t tags < <(git_up tag --list | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+(-rc[0-9]+)?$' |
-  sed 's/-rc/~rc/' | sort -V | sed 's/~rc/-rc/' | sed "1,/^${last//./\\.}\$/d")
+sorted=$({ git_up tag --list; echo "$last"; } | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+(-rc[0-9]+)?$' |
+  sed 's/-rc/~rc/' | sort -Vu | sed 's/~rc/-rc/')
+from=$last
+[[ -n $(git_up tag --list "$last") ]] || from=$(grep -FxB1 "$last" <<<"$sorted" | head -1)
+mapfile -t tags < <(sed "1,/^${last//./\\.}\$/d" <<<"$sorted")
 ((${#tags[@]})) || echo "No Omarchy release or candidate newer than $last"
 
 for tag in "${tags[@]}"; do
@@ -64,7 +68,7 @@ for tag in "${tags[@]}"; do
     continue
   fi
   {
-    report "$last" "$tag"
+    report "$from" "$tag"
     cat <<BODY
 
 **To do**
