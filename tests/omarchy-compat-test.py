@@ -34,6 +34,7 @@ with tempfile.TemporaryDirectory(prefix="scottland-compat-") as scratch:
     command("wayfire", 'printf "wayfire %s\\n" "$*" >>"$CALLS"')
     command("gdbus", 'printf "wait %s\\n" "$*" >>"$CALLS"')
     command("omarchy-notification-send", 'printf "notify %s\\n" "$*" >>"$CALLS"')
+    command("omarchy-notification-dismiss", 'printf "dismiss %s\\n" "$*" >>"$CALLS"')
     command("omarchy-osd", 'printf "osd %s\\n" "$*" >>"$CALLS"')
     command("systemctl", "exit 1")
     command("loginctl", 'printf "%s\\n" "${SESSION_SERVICE:-sddm-autologin}"')
@@ -68,7 +69,11 @@ with tempfile.TemporaryDirectory(prefix="scottland-compat-") as scratch:
                             text=True, capture_output=True, timeout=15)
     wait, notify = calls.read_text().splitlines()
     assert notice.returncode == 0 and wait == "wait wait --session --timeout 20 org.freedesktop.Notifications", notice
-    assert notify.startswith("notify -u critical") and "--transient" in notify and "4.6.0rc1-2" in notify, notify
+    assert notify.startswith("notify -u critical") and "--transient" in notify, notify
+    # The refusal says what happened, why, and what to do.
+    for part in ("Scottland did not start", "hasn't been tested with Omarchy 4.6.", "Nothing is lost",
+                 "we'll tell you when it's ready", "--action Details", "scottland-compat"):
+        assert part in notify, (part, notify)
 
     calls.write_text("")
     direct = subprocess.run([str(guard), "--notify-in-session", "42"],
@@ -140,6 +145,46 @@ esac""")
         assert report["reason"] and report["help"] == "https://example.org/help", report
         assert report["supported_series"] == ["4.5", "4.6"], report
 
+    # The daily check: one warning for each untested version offered, then one notice when it is ready.
+    old, new = "omarchy 4.6.1-1 -> 4.7.0-1", "omarchy 4.6.1-1 -> 4.7.1-1"
+    ready = {"offered": new, "available": "2-1 omarchy>=4.8"}
+    for expected, setup in (
+        (None, {"UPDATES_STATUS": "2"}),
+        (None, {"offered": "omarchy 4.6.1-1 -> 4.6.2-1"}),
+        (None, ready),
+        ("Wait before updating to Omarchy 4.7", {"offered": old}),
+        (None, {"offered": old}),
+        (None, {"UPDATES_STATUS": "2"}),
+        (None, {"offered": old}),
+        ("Wait before updating to Omarchy 4.7", {"offered": new}),
+        ("Scottland is ready for Omarchy 4.7", ready),
+        (None, ready),
+        # Already on the untested version: the refusal covers it, so only the good news is sent.
+        (None, {"installed": "4.7.0-1", "UPDATES_STATUS": "2"}),
+        (None, {"installed": "4.7.0-1", "offered": "omarchy 4.7.0-1 -> 4.7.1-1"}),
+        ("Scottland is ready for Omarchy 4.7",
+         {"installed": "4.7.0-1", "UPDATES_STATUS": "2", "available": "2-1 omarchy>=4.8"}),
+        (None, {"installed": "dev (1234567)", "UPDATES_STATUS": "2"}),
+    ):
+        setup = dict(setup)
+        version_file.write_text(setup.pop("installed", "4.6.1-1") + "\n")
+        calls.write_text("")
+        result = subprocess.run([str(guard), "--notify-offered"], text=True, capture_output=True, timeout=15,
+                                env={**env, "OFFERED": setup.pop("offered", ""),
+                                     "AVAILABLE": setup.pop("available", ""), **setup})
+        sent = [line for line in calls.read_text().splitlines() if line.startswith("notify ")]
+        assert result.returncode == 0 and len(sent) == bool(expected), (expected, setup, result, sent)
+        assert not expected or expected in sent[0], (expected, sent)
+        # An earlier warning is cleared before the new notice, so the two never contradict each other.
+        assert not expected or calls.read_text().splitlines()[-2:] == [
+            "dismiss Wait before updating to Omarchy", sent[0]], calls.read_text()
+    # Offline: fail, so the service tries again, and say nothing.
+    calls.write_text("")
+    version_file.write_text("4.6.1-1\n")
+    result = subprocess.run([str(guard), "--notify-offered"], env={**env, "UPDATES_STATUS": "1"},
+                            text=True, capture_output=True, timeout=15)
+    assert result.returncode == 1 and "notify " not in calls.read_text(), result
+
     (hooks / "compat.json").write_text("{")
     answer, report = ask()
     assert answer == (2, None, "report", None) and "compat.json" in report["reason"], report
@@ -158,10 +203,13 @@ esac""")
     shipped = json.loads((package / "usr/lib/scottland/compat.json").read_text())
     major, minor = max(tuple(map(int, row["series"].split("."))) for row in shipped["supported"])
     assert staged.stdout.splitlines() == [f"omarchy>={major}.{minor + 1}"], staged.stdout
+    wanted = package / "usr/lib/systemd/user/graphical-session.target.wants/scottland-compat-notice.timer"
+    assert wanted.resolve().is_file() and wanted.resolve().with_suffix(".service").is_file(), wanted
     for target, status in ((f"{major}.{minor}", 0), (f"{major}.{minor + 1}", 1)):
         result = subprocess.run([str(package / "usr/bin/scottland-compat"), "--target", target],
                                 env=env, text=True, capture_output=True, timeout=15)
         assert result.returncode == status, result
 
 print("Omarchy 4.5 patch starts Scottland; unsupported login and switch return to working Omarchy; "
+      "an untested offer is announced once; "
       "the version command and package cap agree on what is supported")

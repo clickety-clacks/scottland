@@ -1,0 +1,10 @@
+[Unit]
+Description=Warn before an update to an Omarchy version Scottland does not support
+After=graphical-session.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/scottland/libexec/scottland-omarchy-compat --notify-offered
+# The day's check often comes just after waking, before the network is back.
+Restart=on-failure
+RestartSec=15min

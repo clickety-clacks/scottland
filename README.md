@@ -206,7 +206,7 @@ yourself unless they ask you to, because it closes everything they have open.
 Scottland’s signed package repository is hosted by Gooarchy. The [latest signed repository
 release](https://github.com/clickety-clacks/gooarchy/releases/latest)
 includes the matched packages
-`scottland` and `scottland-omarchy` (0.4.18, build r1986, as of 2026-12-19). The adapter
+`scottland` and `scottland-omarchy` (0.4.18, build r1993, as of 2026-12-19). The adapter
 requires the matching core version. The associated `gooarchy-flavorings` package
 is 0.2.2-1. The current Omarchy adapter supports Omarchy 4.5 and 4.6 on x86_64. The repository
 publishes Scottland core (`scottland`) for x86_64 only. On other Omarchy versions the packages
@@ -219,12 +219,12 @@ setup and switch instructions.
 
 **Stock x86_64 Omarchy 4.5.0-3:** Scottland Setup uses the [tested signed-archive script](omarchy/install/stock-4.5.sh)
 to install without a full system update or adding a repository to `pacman.conf`. It installs the signed
-0.4.18 archives (build r1986) attached to the [v0.4.18-rc4 pre-release](https://github.com/clickety-clacks/scottland/releases/tag/v0.4.18-rc4). For manual setup,
+0.4.18 archives (build r1993) attached to the [v0.4.18-rc5 pre-release](https://github.com/clickety-clacks/scottland/releases/tag/v0.4.18-rc5). For manual setup,
 download and inspect that script at the pinned commit, then run it:
 
 ```sh
 curl --fail --location --output stock-4.5.sh \
-  https://raw.githubusercontent.com/clickety-clacks/scottland/ad4544a7842256325a752b953cd14518318e1817/omarchy/install/stock-4.5.sh
+  https://raw.githubusercontent.com/clickety-clacks/scottland/e9aac3d4a03014a30a4bc582d31c946d6a290b2a/omarchy/install/stock-4.5.sh
 less stock-4.5.sh
 bash stock-4.5.sh
 ```
@@ -290,7 +290,8 @@ after a failed update. The archive setup above is specific to its stated baselin
 
 **Before updating Omarchy,** run `scottland-compat --next`. It says whether Scottland has been
 tested with the Omarchy version you would get, and what to do if not (`--json` for agents; exit
-status 0 supported, 1 not supported, 2 could not tell). If you update anyway, an untested version
+status 0 supported, 1 not supported, 2 could not tell). Scottland also checks once a day, and shows
+a notice if the version on offer is untested and another when it is ready. If you update anyway, an untested version
 stops `omarchy update` before it changes anything, and all other system updates wait with it. In a
 terminal you are asked whether to remove `scottland-omarchy`: answer **n** to stay on your current
 Omarchy with Scottland, or **y** to remove Scottland’s adapter and update to plain Omarchy. The

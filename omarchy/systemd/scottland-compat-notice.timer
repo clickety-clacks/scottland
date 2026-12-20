@@ -1,0 +1,11 @@
+[Unit]
+Description=Daily check that Scottland supports the Omarchy version on offer
+PartOf=graphical-session.target
+
+[Timer]
+OnCalendar=daily
+# A machine that was off at midnight checks at the next login.
+Persistent=true
+
+[Install]
+WantedBy=graphical-session.target

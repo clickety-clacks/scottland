@@ -53,7 +53,12 @@ scottland-omarchy? [y/N]**. This is the user's decision, never yours:
   Once a Scottland that supports the new version is out, install it again.
 
 Don't get around the stop with `IgnorePkg`, `pacman -Rdd` or `--nodeps`: they leave a partly
-updated system. To undo an Omarchy update that has already happened, see `omarchy snapshot`.
+updated system. `omarchy snapshot restore` undoes an Omarchy update that has already happened, but not
+in `/home`, where Omarchy records which migrations have run: after a restore, updating again does
+**not** repeat them, such as the 4.6 change of login manager.
+
+The user is also told without asking: a daily check shows one notice when an untested version is
+offered and one when Scottland is ready for it (`systemctl --user status scottland-compat-notice.timer`).
 
 The supported versions are listed in `/usr/lib/scottland/compat.json`, and in the repository at
 [`omarchy/compat.json`](https://github.com/clickety-clacks/scottland/blob/0.4/omarchy/compat.json).
