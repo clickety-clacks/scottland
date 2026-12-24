@@ -155,7 +155,7 @@ The no-update archive installer was tested on stock Omarchy 4.5.0-3. A local Sco
 package repository currently serve x86_64 only; there is no public signed-package install
 route for ARM Omarchy/Asahi, including official Omarchy 4.5 on ARM.
 
-**Omarchy 4.6:** supported from Scottland 0.4.18, tested on Omarchy 4.6.1-1. On 4.6, Add Plugin and
+**Omarchy 4.6:** supported from Scottland 0.4.18, tested on Omarchy 4.6.2-1. On 4.6, Add Plugin and
 the signed repository steps below both install it. Omarchy 4.6 replaces its login screen when you next reboot, and
 Scottland 0.4.16 and earlier cannot start on 4.6. **If Scottland is already installed, upgrade it to
 0.4.18 before you reboot into Omarchy 4.6.**

@@ -41,8 +41,8 @@ ROOT = Path(__file__).resolve().parents[1]
 IMAGES = {
     "4.5": ("https://nightly.omarchy.org/stable/4.5.0/518", "omarchy-4.5.0.qcow2",
             "5875bf5ec03e3e5b87f2d2b57364c4b562382f9f95f52297d32ee80a96b63c3f"),
-    "4.6": ("https://nightly.omarchy.org/stable/4.6.1/544", "omarchy-4.6.1.qcow2",
-            "9ba6c2b3ce5b565a430d22047caf9e85e3e54c1f74f996cbd6d8056e8a3f68b8"),
+    "4.6": ("https://nightly.omarchy.org/stable/4.6.2/552", "omarchy-4.6.2.qcow2",
+            "11e315c4f5060de61f7f37311fc73a88ee3b424a5db788aa47347113848cb099"),
 }
 KEY = "F56B5368815D6C607C41265A69FCC98C28CD08EC"
 KEY_URL = ("https://raw.githubusercontent.com/clickety-clacks/gooarchy/"
