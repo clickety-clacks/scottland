@@ -29,7 +29,7 @@ sudo pacman-key --add "$work/gooarchy.asc"
 sudo pacman-key --lsign-key "$fingerprint"
 
 arch_archive=https://archive.archlinux.org/repos/2026/11/05/extra/os/x86_64
-scottland_archive=https://github.com/clickety-clacks/scottland/releases/download/v0.4.18-rc5
+scottland_archive=https://github.com/clickety-clacks/scottland/releases/download/v0.4.18-rc6
 
 files=()
 while read -r source name version architecture; do
@@ -59,8 +59,8 @@ arch webp-pixbuf-loader 0.2.7-2 x86_64
 scottland xdg-desktop-portal-wlr-gooarchy 0.8.4.gooarchy.1-1 x86_64
 scottland agentd 0.3.5-1 x86_64
 scottland agentd-attention 0.3.5-1 x86_64
-scottland scottland 0.4.18.r1993.g132aa7f.wf0.11.0-9 x86_64
-scottland scottland-omarchy 0.4.18.r1993.g132aa7f.wf0.11.0-9 any
+scottland scottland 0.4.18.r2000.ge86745f.wf0.11.0-9 x86_64
+scottland scottland-omarchy 0.4.18.r2000.ge86745f.wf0.11.0-9 any
 scottland gooarchy-flavorings 0.2.2-1 any
 PACKAGES
 
