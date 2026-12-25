@@ -155,7 +155,7 @@ The no-update archive installer was tested on stock Omarchy 4.5.0-3. A local Sco
 package repository currently serve x86_64 only; there is no public signed-package install
 route for ARM Omarchy/Asahi, including official Omarchy 4.5 on ARM.
 
-**Omarchy 4.6:** supported from Scottland 0.4.18, tested on Omarchy 4.6.2-1. On 4.6, Add Plugin and
+**Omarchy 4.6:** supported from Scottland 0.4.18, tested on Omarchy 4.6.3-1. On 4.6, Add Plugin and
 the signed repository steps below both install it. Omarchy 4.6 replaces its login screen when you next reboot, and
 Scottland 0.4.16 and earlier cannot start on 4.6. **If Scottland is already installed, upgrade it to
 0.4.18 before you reboot into Omarchy 4.6.**
@@ -206,7 +206,7 @@ yourself unless they ask you to, because it closes everything they have open.
 Scottland’s signed package repository is hosted by Gooarchy. The [latest signed repository
 release](https://github.com/clickety-clacks/gooarchy/releases/latest)
 includes the matched packages
-`scottland` and `scottland-omarchy` (0.4.18, build r2000, as of 2026-12-24). The adapter
+`scottland` and `scottland-omarchy` (0.4.18, build r2005, as of 2026-12-25). The adapter
 requires the matching core version. The associated `gooarchy-flavorings` package
 is 0.2.2-1. The current Omarchy adapter supports Omarchy 4.5 and 4.6 on x86_64. The repository
 publishes Scottland core (`scottland`) for x86_64 only. On other Omarchy versions the packages
@@ -219,12 +219,12 @@ setup and switch instructions.
 
 **Stock x86_64 Omarchy 4.5.0-3:** Scottland Setup uses the [tested signed-archive script](omarchy/install/stock-4.5.sh)
 to install without a full system update or adding a repository to `pacman.conf`. It installs the signed
-0.4.18 archives (build r2000) attached to the [v0.4.18-rc6 pre-release](https://github.com/clickety-clacks/scottland/releases/tag/v0.4.18-rc6). For manual setup,
+0.4.18 archives (build r2005) attached to the [v0.4.18-rc7 pre-release](https://github.com/clickety-clacks/scottland/releases/tag/v0.4.18-rc7). For manual setup,
 download and inspect that script at the pinned commit, then run it:
 
 ```sh
 curl --fail --location --output stock-4.5.sh \
-  https://raw.githubusercontent.com/clickety-clacks/scottland/c3c0e9e6d8c4bf430612fcc8d9aaec33ddf30a5f/omarchy/install/stock-4.5.sh
+  https://raw.githubusercontent.com/clickety-clacks/scottland/883c08f9c0cc6749b4c6e56f9eba3f9b9b42d3e1/omarchy/install/stock-4.5.sh
 less stock-4.5.sh
 bash stock-4.5.sh
 ```
