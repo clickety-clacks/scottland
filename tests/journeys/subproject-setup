@@ -67,9 +67,13 @@ if [[ $profile == discovery || $profile == omarchy ]]; then
     unset SCOTTLAND_REVISION
     test ! -e "$component/org-e2e"
 
-    # Exercise the real build trigger and checkout-local hooks; skip compilation.
-    env -u SCOTTLAND_VM_FIXTURES -u SCOTTLAND_CANDIDATE_REVISION \
-      make -o plugin -o tools test-hooks
+    # Exercise the documented setup entry, which runs the real build trigger and
+    # checkout-local hooks. A make shim on PATH skips compilation.
+    mkdir "$scratch/bin"
+    printf '#!/bin/sh\nexec %q -o plugin -o tools "$@"\n' "$(command -v make)" > "$scratch/bin/make"
+    chmod +x "$scratch/bin/make"
+    env -u SCOTTLAND_VM_FIXTURES -u SCOTTLAND_CANDIDATE_REVISION PATH="$scratch/bin:$PATH" \
+      tests/journeys/run setup
     harness="$PWD/$component/org-e2e"
     test -x "$harness/run"
     export ORG_E2E_WORK="$scratch/component-work" ORG_E2E_INPUTS="$harness/inputs"
