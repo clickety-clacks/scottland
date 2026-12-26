@@ -929,10 +929,22 @@ try:
     pad_button(True)
     wait(lambda: state()["middle_pending"], what="touchpad 10 px press pending")
     pad_motion(x + 10, y)
-    wait(lambda: not state()["middle_pending"], what="touchpad 10 px press leaves its click slop")
+    wait(lambda: state()["middle_resizing"], what="touchpad 10 px press hands over to center resize")
+    for step in range(1, 6):
+        pad_motion(x + 10 + 20 * step, y)
+        time.sleep(.02)
+    check(not all_events(), "L24 slop: a touchpad press past 8 px withholds the middle button while resizing")
     pad_button(False)
     wait(lambda: not state()["middle_resizing"] and not state()["middle_consumed"],
          what="touchpad 10 px release ends the resize")
+    settle("A", "B")
+    after = geometry("A")
+    a_center = (a["x"] + a["width"] / 2, a["y"] + a["height"] / 2)
+    after_center = (after["x"] + after["width"] / 2, after["y"] + after["height"] / 2)
+    check(after["width"] >= a["width"] + 40 and after["height"] == a["height"],
+          "L24 slop: the resize that starts at 10 px widens A", f"{a} -> {after}")
+    check(abs(after_center[0] - a_center[0]) <= 3 and abs(after_center[1] - a_center[1]) <= 3,
+          "L24 slop: the resize that starts at 10 px keeps A centered", f"{a_center} -> {after_center}")
     time.sleep(.3)  # a bounded window in which a wrongly replayed click would arrive
     check(not all_events(), "L24 slop: a touchpad middle press that moves 10 px is a resize, never a click")
 
@@ -994,7 +1006,7 @@ try:
 
     ipc("wayfire/set-config-options", {"scottland/window_hold_delay": hold_delay})
 
-    # WK39 preview actors: closing the partner window while its pair preview is drawn must not
+    # WK39 preview actors: unmapping the partner window while its pair preview is drawn must not
     # disturb the held window or leave the middle press owned. The next quick click is ordinary.
     setup()
     focus("A")
@@ -1008,9 +1020,9 @@ try:
     command("hide", "A")
     wait(lambda: not any(row.get("title") == "Middle-A" for row in views()), what="partner A unmaps mid-offer")
     button("BTN_MIDDLE", False)
-    wait(lambda: not state()["dragging"] and not hold_offer().get("active"), what="offer ends after the partner closed")
+    wait(lambda: not state()["dragging"] and not hold_offer().get("active"), what="offer ends after the partner unmapped")
     check(view("B") is not None and view("B").get("mapped", True),
-          "WK39 actors: the held window stays mapped when its partner closes mid-preview")
+          "WK39 actors: the held window stays mapped when its partner unmaps mid-preview")
     check(not events("B"), "WK39 actors: the held press and release never reach B")
     command("show", "A")
     wait(lambda: any(row.get("title") == "Middle-A" for row in views()), what="A remaps after the offer")
@@ -1020,11 +1032,11 @@ try:
     x, y = a["x"] + a["width"] / 2, a["y"] + a["height"] / 2
     pointer(x, y)
     button("BTN_MIDDLE", True)
-    wait(lambda: state()["mouse_middle_pending"], what="first press after the closed-partner offer")
+    wait(lambda: state()["mouse_middle_pending"], what="first press after the unmapped-partner offer")
     button("BTN_MIDDLE", False)
-    wait(lambda: len(events("A")) == 2, what="click after the closed-partner offer")
+    wait(lambda: len(events("A")) == 2, what="click after the unmapped-partner offer")
     check([(event["edge"], event["button"]) for event in events("A")] == [("press", 2), ("release", 2)],
-          "WK39 actors: after a partner closes mid-preview, the next middle click reaches A once")
+          "WK39 actors: after a partner unmaps mid-preview, the next middle click reaches A once")
 
     # R2: fullscreen surfaces are not target windows; presses arrive immediately.
     setup()
