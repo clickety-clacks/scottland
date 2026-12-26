@@ -2,7 +2,8 @@
 # Run on a fleet submission client with the same runner and revision settings
 # as tools/setup-subproject. Supply the normal platform and reservation options.
 set -euo pipefail
-profile=${1:?Usage: tests/journeys/subproject-setup discovery | {core|omarchy|custom} PLATFORM [OPTIONS...]}
+usage='Usage: tests/journeys/subproject-setup discovery | {core|omarchy|custom} PLATFORM [OPTIONS...]'
+profile=${1:?"$usage"}
 shift
 repo=$(cd -- "$(dirname -- "$0")/../.." && pwd)
 setup="$repo/tools/setup-subproject"
