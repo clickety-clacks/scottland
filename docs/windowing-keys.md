@@ -580,8 +580,8 @@ chords, KL7 claims, selected/focused targeting, live settings, fullscreen and wi
 Screenshots and sampled states are retained beside the isolated session directory.
 
 
-`tests/windowing-unit.sh` compiles the pure algorithms/controller in an isolated temporary
-directory. `tests/windowing-test.sh` requires `SCOTTLAND_HEADLESS_DIR`, starts a private widget bus,
+`tests/windowing-unit.sh` checks remembered placement and compares overlap costs with a reference
+grid in an isolated temporary directory. `tests/windowing-test.sh` requires `SCOTTLAND_HEADLESS_DIR`, starts a private widget bus,
 drives real stipc keyboard/pointer input, records received app keys, checks cycle and memory state,
 and reloads a copied library under open windows. Artifacts (key records, screenshots, Wayfire log)
 are saved beside that session directory. `tests/widgets-test.sh` supplies widget/attention/fullscreen

@@ -80,8 +80,8 @@ compositor counts do not measure native unit peak or establish PID headroom.
   independently initialized cases. (Top 7)
 - **`window-double-tap-test` doesn't know which interval it delivered:** sender-side sleeps can
   turn a 250 ms double tap into 319 ms (seen under load) and the case still expects widgetization;
-  the focused-widget timeout exits before `results.json` is written. Exact boundaries stay in
-  `windowing-unit`; GUI cases sit well inside/outside the window and record received event times;
+  the focused-widget timeout exits before `results.json` is written. `pairing-unit` checks the
+  exact double-tap boundary. GUI cases sit well inside/outside the window and record received event times;
   write results in `finally`. (Top 6)
 - **`translucency-test` checks only the published opacity**; a shader that ignores it passes.
   Check the foreground/background pixel mix. (Top 3)
