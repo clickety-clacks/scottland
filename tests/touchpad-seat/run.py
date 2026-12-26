@@ -46,6 +46,18 @@ def device_present(name):
     return any(item["name"] == name for item in ipc("scottland/input-devices")["devices"])
 
 
+def record_classification(device, expected):
+    command("udevadm", "settle")
+    node = device.device.path
+    properties = command("udevadm", "info", "--query=property", "--name", node)
+    classes = sorted(line for line in properties.splitlines() if line.startswith("ID_INPUT"))
+    observation = dict(device=device.name, node=node, udev=classes)
+    print(json.dumps(observation), flush=True)
+    with (Path(os.environ["XDG_STATE_HOME"]).parent / "devices.jsonl").open("a") as log:
+        print(json.dumps(observation), file=log)
+    require(f"ID_INPUT_{expected}=1" in classes, f"{device.name}: expected {expected}")
+
+
 def touchpad():
     # A two-button internal PS/2 touchpad with two absolute contacts.
     x = AbsInfo(0, 0, 4000, 0, 0, 40)
@@ -138,6 +150,7 @@ def check(observer, phase, device, delivered):
 @contextmanager
 def mouse():
     with external_mouse() as device:
+        record_classification(device, "MOUSE")
         until(lambda: device_present(MOUSE), MOUSE)
         yield device
     until(lambda: not device_present(MOUSE), "external mouse removal")
@@ -149,8 +162,7 @@ def journey(work):
     os.environ.update(HOME=str(work / "home"), XDG_STATE_HOME=str(work / "state"),
                       XDG_CONFIG_HOME=str(work / "config"), SCOTTLAND_SESSION_DIR=str(work),
                       GDK_BACKEND="wayland",
-                      WLR_BACKENDS="headless,libinput", WLR_HEADLESS_OUTPUTS="1",
-                      LIBSEAT_BACKEND="seatd", WLR_RENDERER="pixman")
+                      WLR_BACKENDS="drm,libinput", LIBSEAT_BACKEND="seatd")
     config = work / "wayfire.ini"
     command("/usr/lib/scottland/libexec/scottland-build-config", "--output", str(config))
     # Run the shipped restore hook on startup without starting desktop services.
@@ -167,6 +179,7 @@ def journey(work):
     record = work / "state/scottland/input-touchpad.disabled"
     pad = touchpad()
     try:
+        record_classification(pad, "TOUCHPAD")
         with session(work, 1, config) as observer:
             check(observer, "conditional without mouse", pad, True)
             with mouse() as other:
@@ -183,6 +196,7 @@ def journey(work):
                 until(lambda: not device_present(PAD), "touchpad removal")
                 check(observer, "touchpad disconnected", other, True)
                 pad = touchpad()
+                record_classification(pad, "TOUCHPAD")
                 until(lambda: device_present(PAD), "named touchpad reconnect")
                 check(observer, "touchpad reconnected", other, True)
             check(observer, "reconnected without mouse", pad, False)
