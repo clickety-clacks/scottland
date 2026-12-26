@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+set -euo pipefail
+root=$(cd -- "$(dirname -- "$0")/.." && pwd)
+project=${1:?Usage: tools/setup-subproject DIRECTORY [core|omarchy|-- COMMAND ...]}
+shift
+profile=${1:-$(basename -- "$project")}
+if (($#)); then shift; fi
+runner=${ORG_E2E_RUNNER:-$(command -v org-e2e || :)}
+: "${runner:?Set ORG_E2E_RUNNER or install org-e2e on PATH}"
+rev=$(git -C "$root" rev-parse --verify --end-of-options "${SCOTTLAND_REVISION:-HEAD}^{commit}")
+setup=(python3 "$runner" setup "$project" --repo "$root" --rev "$rev")
+if [[ $profile == -- ]]; then exec "${setup[@]}" -- "$@"; fi
+if (($#)); then echo "Unexpected arguments for $profile" >&2; exit 2; fi
+git -C "$root" cat-file -e "$rev:tests/journeys/run"
+case "$profile" in
+  core)
+    exec "${setup[@]}" -- tests/journeys/run sunlight ;;
+  omarchy)
+    # The signed candidate, fixtures and backing image are staged on the VM host.
+    exec "${setup[@]}" -- bash -c '
+      set -eu
+      pool=${ORG_E2E_POOL_ROOT:?Select the linux-vm platform}
+      export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0="$1/candidate/source"
+      exec bwrap --unshare-user --unshare-net --bind / / --dev-bind /dev /dev -- \
+        tests/journeys/run omarchy-release --candidate-dir "$1/candidate" --fixtures-dir "$1/fixtures" \
+        --image-dir "$1/image" --source-sha "$2" --output-dir "$pool/results/$POOL_RUN_ID/omarchy"
+    ' omarchy "${SCOTTLAND_VM_FIXTURES:?Supply the reserved host’s fixture directory}" \
+      "${SCOTTLAND_CANDIDATE_REVISION:?Supply the signed candidate commit}" ;;
+  *) echo 'Supply -- followed by the new component’s native journey command.' >&2; exit 2 ;;
+esac

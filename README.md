@@ -397,3 +397,24 @@ Wayfire updates.
 | `packaging/` | | Arch PKGBUILDs now; other distros later |
 
 Rule: nothing under `core/` knows Omarchy exists. Omarchy integration lives only in `omarchy/`.
+
+## Creating a subproject
+
+Use `tools/setup-subproject DIRECTORY` on a fleet submission client to
+create a directory and stage its end-to-end harness from committed source.
+Set `ORG_E2E_RUNNER` to the shared Python runner or install `org-e2e` on PATH.
+Set `SCOTTLAND_REVISION` to select a local commit or ref (default HEAD).
+Repeating setup refreshes the source and preserves your local journey edits.
+
+* `tools/setup-subproject components/core` stages the Core Sunlight suites.
+  From that directory run `sh org-e2e/run linux`. Compositor journeys use
+  the separate checkout-local build and headless testing procedure.
+* `tools/setup-subproject components/omarchy` stages the offline signed
+  release journey. Set `SCOTTLAND_VM_FIXTURES` to the reserved VM host's
+  fixture directory containing `candidate/`, `fixtures/` and `image/`.
+  Set `SCOTTLAND_CANDIDATE_REVISION` to the signed candidate's commit.
+  Run `sh org-e2e/run linux-vm --memory-mib 5632 --cpus 4` from the
+  component directory. The suite writes its receipt under the job results.
+* For another component, commit its native command and pass it after `--`,
+  for example `tools/setup-subproject components/editor -- tests/editor/run`.
+  The command runs from the staged source root on the selected platform.
