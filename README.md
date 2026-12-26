@@ -400,6 +400,11 @@ Rule: nothing under `core/` knows Omarchy exists. Omarchy integration lives only
 
 ## Creating a subproject
 
+Run `tools/setup-subproject` with no arguments during fleet checkout setup to
+prepare the separate Core and Omarchy source roots. Supply the signed VM fixture
+settings below. Use `tests/journeys/run setup` for the checkout-local compositor
+build.
+
 Use `tools/setup-subproject DIRECTORY` on a fleet submission client to
 create a directory and stage its end-to-end harness from committed source.
 Set `ORG_E2E_RUNNER` to the shared Python runner or install `org-e2e` on PATH.

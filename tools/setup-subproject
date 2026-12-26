@@ -1,6 +1,15 @@
 #!/usr/bin/env bash
 set -euo pipefail
 root=$(cd -- "$(dirname -- "$0")/.." && pwd)
+if (($# == 0)); then
+  # Core and the adapter each own an invariants file at their source root.
+  for manifest in "$root"/*/INVARIANTS.md; do
+    [[ -f $manifest ]] || continue
+    component=${manifest%/*}
+    "$0" "$component" "$(basename -- "$component")"
+  done
+  exit 0
+fi
 project=${1:?Usage: tools/setup-subproject DIRECTORY [core|omarchy|-- COMMAND ...]}
 shift
 profile=${1:-$(basename -- "$project")}
