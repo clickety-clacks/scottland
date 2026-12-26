@@ -46,9 +46,12 @@ constexpr uint32_t kMaxFrame = 256 * 1024 * 1024;
 constexpr size_t kMaxHistory = 50;
 constexpr int kTransferTimeoutMs = 10000;
 
+// A selection, history row and saved snapshot can all own the same immutable bytes.
+using Payload = std::shared_ptr<const Bytes>;
+
 struct Format {
     std::string mime;
-    Bytes data;
+    Payload data;
 };
 
 struct Bundle {
@@ -58,7 +61,7 @@ struct Bundle {
 struct Entry {
     uint64_t id;
     std::string mime;
-    Bytes data;
+    Payload data;
 };
 
 struct Offer {
@@ -270,7 +273,7 @@ class Service {
         auto found = std::find_if(source->bundle.formats.begin(), source->bundle.formats.end(),
             [mime](const Format &format) { return format.mime == mime; });
         if (found != source->bundle.formats.end() && found->mime != std::string(kOwnerMime)) {
-            source->owner->transfer_seen_ = write_all(fd, found->data.data(), found->data.size());
+            source->owner->transfer_seen_ = write_all(fd, found->data->data(), found->data->size());
         }
         close(fd);
     }
@@ -648,7 +651,7 @@ class Service {
             if (mime == kOwnerMime) continue;
             auto data = mime == kSecretMime && sensitive_value ?
                 std::move(sensitive_value) : receive(proxy, mime);
-            if (data) bundle.formats.push_back({mime, std::move(*data)});
+            if (data) bundle.formats.push_back({mime, std::make_shared<const Bytes>(std::move(*data))});
             else complete = false;
         }
         current_clipboard_ = bundle;
@@ -702,9 +705,9 @@ class Service {
         return result;
     }
 
-    void remember(const std::string &mime, const Bytes &data) {
+    void remember(const std::string &mime, const Payload &data) {
         auto same = std::find_if(history_.begin(), history_.end(), [&](const Entry &entry) {
-            return entry.mime == mime && entry.data == data;
+            return entry.mime == mime && (entry.data == data || *entry.data == *data);
         });
         if (same != history_.end()) {
             Entry existing = std::move(*same);
@@ -716,6 +719,20 @@ class Service {
         while (history_.size() > kMaxHistory) history_.pop_back();
     }
 
+    zwlr_data_control_source_v1 *offer_bundle(const Bundle &bundle) {
+        auto *source = zwlr_data_control_manager_v1_create_data_source(data_manager_);
+        if (!source) return nullptr;
+        auto object = std::make_unique<Source>();
+        object->owner = this;
+        object->bundle = bundle;
+        auto *state = object.get();
+        sources_[source] = std::move(object);
+        zwlr_data_control_source_v1_add_listener(source, &source_listener_, state);
+        for (const auto &format : state->bundle.formats) zwlr_data_control_source_v1_offer(source, format.mime.c_str());
+        zwlr_data_control_source_v1_offer(source, kOwnerMime.data());
+        return source;
+    }
+
     void set_selection(const Bundle &bundle, bool record_history) {
         if (bundle.formats.empty()) {
             zwlr_data_control_device_v1_set_selection(data_device_, nullptr);
@@ -724,17 +741,8 @@ class Service {
             current_clipboard_complete_ = true;
             return;
         }
-        Bundle owned = bundle;
-        owned.formats.push_back({std::string(kOwnerMime), {}});
-        auto *source = zwlr_data_control_manager_v1_create_data_source(data_manager_);
+        auto *source = offer_bundle(bundle);
         if (!source) throw std::runtime_error("could not create a clipboard source");
-        auto object = std::make_unique<Source>();
-        object->owner = this;
-        object->bundle = std::move(owned);
-        auto *state = object.get();
-        sources_[source] = std::move(object);
-        zwlr_data_control_source_v1_add_listener(source, &source_listener_, state);
-        for (const auto &format : state->bundle.formats) zwlr_data_control_source_v1_offer(source, format.mime.c_str());
         zwlr_data_control_device_v1_set_selection(data_device_, source);
         if (wl_display_flush(display_) < 0 && errno != EAGAIN) {
             zwlr_data_control_source_v1_destroy(source);
@@ -764,7 +772,7 @@ class Service {
             if (mime == kOwnerMime) continue;
             auto data = receive(primary_offer_, mime);
             if (!data) return std::nullopt;
-            bundle.formats.push_back({mime, std::move(*data)});
+            bundle.formats.push_back({mime, std::make_shared<const Bytes>(std::move(*data))});
         }
         return bundle;
     }
@@ -783,17 +791,8 @@ class Service {
             return true;
         }
 
-        Bundle owned = bundle;
-        owned.formats.push_back({std::string(kOwnerMime), {}});
-        auto *source = zwlr_data_control_manager_v1_create_data_source(data_manager_);
+        auto *source = offer_bundle(bundle);
         if (!source) return false;
-        auto object = std::make_unique<Source>();
-        object->owner = this;
-        object->bundle = std::move(owned);
-        auto *state = object.get();
-        sources_[source] = std::move(object);
-        zwlr_data_control_source_v1_add_listener(source, &source_listener_, state);
-        for (const auto &format : state->bundle.formats) zwlr_data_control_source_v1_offer(source, format.mime.c_str());
         zwlr_data_control_device_v1_set_primary_selection(data_device_, source);
         if (wl_display_flush(display_) < 0 && errno != EAGAIN) {
             zwlr_data_control_source_v1_destroy(source);
@@ -968,7 +967,7 @@ class Service {
         if (op == 2) { // list
             append_u32(reply, static_cast<uint32_t>(history_.size()));
             for (const auto &entry : history_) {
-                append_u64(reply, entry.id); append_string(reply, entry.mime); append_bytes(reply, entry.data);
+                append_u64(reply, entry.id); append_string(reply, entry.mime); append_bytes(reply, *entry.data);
             }
             return reply;
         }
@@ -981,7 +980,7 @@ class Service {
             Bytes data = read_bytes(request, offset);
             if (offset != request.size()) throw std::runtime_error("malformed clipboard request");
             if (!copy_only) require_target(target);
-            Bundle bundle{{Format{mime, std::move(data)}}};
+            Bundle bundle{{Format{mime, std::make_shared<const Bytes>(std::move(data))}}};
             set_selection(bundle, true);
             if (!copy_only) {
                 try { require_target(target); }
@@ -1036,7 +1035,7 @@ class Service {
             if (snapshot == snapshots_.end()) throw std::runtime_error("the saved clipboard is no longer available");
             require_target(target);
             Bundle previous = snapshot->second;
-            Bundle temporary{{Format{"text/plain;charset=utf-8", std::move(data)}}};
+            Bundle temporary{{Format{"text/plain;charset=utf-8", std::make_shared<const Bytes>(std::move(data))}}};
             set_selection(temporary, false);
             try {
                 require_target(target);
