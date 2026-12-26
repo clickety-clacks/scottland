@@ -418,9 +418,16 @@ try:
     feedback_before = shot('5-before-repeat')
     before_px = [feedback_before(x, y) for x, y in feedback_points]
     before = [dye(x, y) for x, y in feedback_points]
+    counted = state()
     for _ in range(3):
         ipc('scottland/goo-state', {'water_coast': 6})
         rest('repeated pickup')
+    # Each coast ends asleep, whose backdrop copy runs the renderer's change reduction; an
+    # unchanged backdrop beneath the goo's own new color must count as no change.
+    after_coasts = state()
+    check('backdrop checks after the coasts count no change beneath the goo',
+          after_coasts['backdrop_changes'] == counted['backdrop_changes'],
+          {k: [counted[k], after_coasts[k]] for k in ('backdrop_checks', 'backdrop_changes')})
     after = [dye(x, y) for x, y in band('dye-a', distances['middle'])] + [dye(*film)]
     drift = max(abs(x - y) for p, q in zip(before, after) for x, y in zip(p, q))
     feedback_after = shot('5-after-repeat')
@@ -494,7 +501,13 @@ try:
     ipc('scottland/goo-state', {'pickup_reset': True})  # isolate from preceding scenarios' cooldown
     before = state()
     client_color('#d02090')
-    wait_until(lambda: state()['water_running'], 'natural pickup coast from client redraw')
+    started = wait_until(lambda: (lambda s: s['water_running'] and s)(state()), 'natural pickup coast from client redraw')
+    # Only a counted backdrop change starts this coast: the change reduction read more than
+    # the tolerated texels once, and checks stop while the coast runs.
+    check('one client redraw is counted as exactly one backdrop change',
+          started['backdrop_changes'] - before['backdrop_changes'] == 1 and
+          started['backdrop_checks'] > before['backdrop_checks'],
+          {k: [before[k], started[k]] for k in ('backdrop_checks', 'backdrop_changes')})
     # Diagnostic setup: ensure a useful transport tick precedes the injected last frame.
     wait_until(lambda: norm(sub(dye(*under_film), green_dye)) > .08, 'coast advanced before late-frame injection')
     def changed_film():

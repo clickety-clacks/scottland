@@ -506,10 +506,36 @@ try:
     check("live disable removes goo screens from the desktop model", ipc("scottland/desktop-model")["goo"] == [])
     shot("08-halo-restored")
     options(goo=True); pointer(20, 20)
-    for _ in range(300):
-        state = ipc("scottland/goo-state")["screens"][0]
+    # GO24/GO28: wave_energy, dye_energy and energy are the renderer's one-pixel reduction
+    # readback. A real Super-drag must read as wave energy above the sleep bound, sleep must
+    # follow a reading within it, and every reading's total is the larger of its two channels.
+    time.sleep(1)
+    trace = []
+    def trace_state():
+        s = ipc("scottland/goo-state")["screens"][0]
+        trace.append({k: s.get(k) for k in ("sleeping", "steps", "packed", "energy", "wave_energy", "dye_energy")})
+        return s
+    x, y = center(view("goo-b"))
+    pointer(x, y); time.sleep(.12)
+    key("KEY_LEFTMETA", True)
+    ipc("stipc/feed_button", {"combo": "BTN_LEFT", "mode": "press"})
+    for i in range(1, 41):
+        pointer(x + 180*i/40, y + 100*i/40); trace_state(); time.sleep(.025)
+    ipc("stipc/feed_button", {"combo": "BTN_LEFT", "mode": "release"})
+    key("KEY_LEFTMETA", False)
+    pointer(20, 20)
+    for _ in range(600):
+        state = trace_state()
         if state["sleeping"]: break
-        time.sleep(.1)
+        time.sleep(.05)
+    bound = 16/255 + .0001 if state.get("packed") else .012
+    (art / "energy-trace.json").write_text(json.dumps({"sleep_bound": bound, "samples": trace}, indent=1))
+    check("a real drag reads as wave energy above the sleep bound",
+          any(not s["sleeping"] and s["wave_energy"] > bound for s in trace))
+    check("sleep follows a wave energy reading within the sleep bound",
+          trace[-1]["sleeping"] and trace[-1]["wave_energy"] <= bound)
+    check("every energy reading is the larger of its wave and dye readings",
+          all(abs(s["energy"] - max(s["wave_energy"], s["dye_energy"])) <= 1/255 + 1e-6 for s in trace))
     check("GPU simulation reaches sleep", state["sleeping"])
     steps = state["steps"]; time.sleep(1)
     check("sleep stops simulation steps", ipc("scottland/goo-state")["screens"][0]["steps"] == steps)
