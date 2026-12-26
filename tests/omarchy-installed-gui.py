@@ -227,11 +227,11 @@ def flavorings(machine, out, archive):
         + " -C source && cd source && sudo make install 2>&1")
     observations["test_installed"] = machine.run("cd ~/flavorings/source && make test-installed 2>&1", timeout=900)
     terminal = shlex.join(["python3", work + "/omarchy-flavorings-terminal.py", work])
-    # The unit does not inherit this shell's environment, so scottland-exec
-    # runs inside it to reach the graphical session.
+    # Reach the user manager through the desktop session's bus. The unit does
+    # not inherit this shell's environment, so scottland-exec runs inside it.
     machine.run(shlex.join(["systemd-run", "--user", "--collect", "--unit=flavorings-gui",
                             "/usr/bin/scottland-exec", "--", "foot", "--fullscreen", "--app-id=flavorings.gui",
-                            "--title=Flavorings session settings", "sh", "-c", terminal]))
+                            "--title=Flavorings session settings", "sh", "-c", terminal]), session=True)
     machine.wait("visible Flavorings terminal",
                  "test -e ~/flavorings/keyboard-ready && scottland-exec -- scottland-ctl windows | grep -F flavorings.gui", 40)
     machine.shot("Flavorings-before-input")
