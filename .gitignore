@@ -10,3 +10,5 @@ __pycache__/
 /core/org-e2e/journey.sh
 /omarchy/org-e2e/run
 /omarchy/org-e2e/journey.sh
+/components/**/org-e2e/run
+/components/**/org-e2e/journey.sh

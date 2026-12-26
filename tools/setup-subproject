@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 root=$(cd -- "$(dirname -- "$0")/.." && pwd)
+rev=$(git -C "$root" rev-parse --verify --end-of-options "${SCOTTLAND_REVISION:-HEAD}^{commit}")
 if (($# == 0)); then
   # Core and the adapter each own an invariants file at their source root.
   for manifest in "$root"/*/INVARIANTS.md; do
@@ -8,6 +9,13 @@ if (($# == 0)); then
     component=${manifest%/*}
     "$0" "$component" "$(basename -- "$component")"
   done
+  # A committed native entry declares an independent component on checkout.
+  while IFS= read -r -d '' entry; do
+    case "$entry" in
+      components/*/tests/e2e/run)
+        "$0" "$root/${entry%/tests/e2e/run}" -- "./$entry" ;;
+    esac
+  done < <(git -C "$root" ls-tree -rz --name-only "$rev" -- components)
   exit 0
 fi
 project=${1:?Usage: tools/setup-subproject DIRECTORY [core|omarchy|-- COMMAND ...]}
@@ -16,7 +24,6 @@ profile=${1:-$(basename -- "$project")}
 if (($#)); then shift; fi
 runner=${ORG_E2E_RUNNER:-$(command -v org-e2e || :)}
 : "${runner:?Set ORG_E2E_RUNNER or install org-e2e on PATH}"
-rev=$(git -C "$root" rev-parse --verify --end-of-options "${SCOTTLAND_REVISION:-HEAD}^{commit}")
 setup=(python3 "$runner" setup "$project" --repo "$root" --rev "$rev")
 if [[ $profile == -- ]]; then exec "${setup[@]}" -- "$@"; fi
 if (($#)); then echo "Unexpected arguments for $profile" >&2; exit 2; fi
