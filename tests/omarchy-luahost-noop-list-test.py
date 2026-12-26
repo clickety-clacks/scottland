@@ -4,6 +4,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 repo = Path(__file__).resolve().parents[1]
@@ -27,6 +28,8 @@ with tempfile.TemporaryDirectory(prefix="scottland-luahost-list-") as temporary:
     fake_bin.mkdir()
 
     config.write_text('''
+print("config print")
+io.write("config write")
 local unsupported_items = 0
 for _ in ipairs(hl.get_loaded_plugins()) do
   unsupported_items = unsupported_items + 1
@@ -73,6 +76,58 @@ printf '%s\\n' '{"address":"0x1","tags":["one","two"]}'
           "export SCOTTLAND_TEST_ACTIVE_WINDOW_TAGS='2'" in result.stdout, result.stdout.strip())
     check("named unsupported calls remain chainable during config loading",
           "export SCOTTLAND_TEST_CHAINING='works'" in result.stdout, result.stdout.strip())
+
+    check("only exports reach session stdout", result.stdout.splitlines() == [
+        "export SCOTTLAND_TEST_UNSUPPORTED_LIST_ITEMS='0'",
+        "export SCOTTLAND_TEST_ACTIVE_WINDOW_TAGS='2'",
+        "export SCOTTLAND_TEST_CHAINING='works'",
+    ] and all(message in result.stderr for message in ("config print", "config write")))
+
+    config.write_text("""
+local function trace(label) hl.dispatch(hl.dsp.trace(label)) end
+local binding = hl.bind("SUPER+SHIFT+K", function() trace("action") end)
+local count = 0
+for _, event in ipairs({"hyprland.start", "window.active"}) do
+  hl.on(event, function() trace(event .. " first"); error("fixture failure") end)
+  hl.on(event, function()
+    trace(event .. " second")
+    if event == "window.active" then
+      count = count + 1
+      binding:set_enabled(count == 1)
+    end
+  end)
+end
+""")
+    trace = root / "dispatch.log"
+    hyprctl.write_text('#!/bin/sh\n[ "$1" = dispatch ] || exit 2\necho "$2" >> "$TRACE"\n')
+    env.update(TRACE=str(trace), WAYLAND_DISPLAY="fixture")
+    fifo = root / "scottland/fixture.lua.fifo"
+    host = subprocess.Popen([str(lua_host)], env=env, stderr=subprocess.PIPE, text=True)
+    try:
+        deadline = time.monotonic() + 5
+        while not fifo.is_fifo() and host.poll() is None and time.monotonic() < deadline:
+            time.sleep(0.01)
+        for event in ("@hyprland.start", "SHIFT SUPER+K", "SHIFT SUPER+K"):
+            subprocess.run([str(lua_host.with_name("scottland-lua-call")), event],
+                           env=env, check=True, timeout=3)
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline and host.poll() is None:
+            if trace.exists() and len(trace.read_text().splitlines()) >= 9:
+                break
+            time.sleep(0.01)
+    finally:
+        host.terminate()
+        _, errors = host.communicate(timeout=3)
+    expected = [f'hl.dsp.trace("{label}")' for label in (
+        "hyprland.start first", "hyprland.start second", "window.active first",
+        "window.active second", "action", "window.active first", "window.active second")]
+    expected.extend('hl.dsp.send_key_state({ key = "K", mods = "SHIFT SUPER", state = "'
+                    + state + '" })' for state in ("down", "up"))
+    check("callbacks continue in order and update the bind before dispatch",
+          trace.exists() and trace.read_text().splitlines() == expected)
+    check("each failed callback is reported for its event",
+          errors.count("hyprland.start handler failed") == 1 and
+          errors.count("window.active handler failed") == 2, errors)
 
     generator_root = root / "shortcut-generator"
     generator_home = generator_root / "home"
