@@ -1006,7 +1006,7 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::push_terminal_theme_at;
+    use super::{only_graphical_session_for, push_terminal_theme_at};
     use std::fs;
     use std::os::unix::fs::symlink;
     use std::path::PathBuf;
@@ -1036,6 +1036,35 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn activation_environment_is_updated_only_for_the_sole_graphical_session() {
+        let user = "fixture-user";
+        assert!(only_graphical_session_for(
+            "1",
+            "1 1000 fixture-user seat0\n",
+            user,
+            |_| { panic!("the active session is not queried as an additional session") }
+        ));
+        assert!(!only_graphical_session_for(
+            "1",
+            "1 1000 fixture-user seat0\n2 1000 fixture-user seat0\n",
+            user,
+            |_| Some(("wayland".to_owned(), "active".to_owned()))
+        ));
+        assert!(only_graphical_session_for(
+            "1",
+            "1 1000 fixture-user seat0\n2 1000 another-user seat0\n",
+            user,
+            |_| panic!("another user's graphical session is irrelevant")
+        ));
+        assert!(only_graphical_session_for(
+            "1",
+            "1 1000 fixture-user seat0\n2 1000 fixture-user seat0\n",
+            user,
+            |_| Some(("wayland".to_owned(), "closing".to_owned()))
+        ));
     }
 
     #[test]
