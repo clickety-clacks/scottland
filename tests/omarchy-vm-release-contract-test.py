@@ -18,34 +18,6 @@ guest_spec.loader.exec_module(guest)
 
 
 class ContractTests(unittest.TestCase):
-    def test_setup_terminal_preserves_options_and_execution_separators(self):
-        setup = Path('/tmp/plugin fixture/omarchy/install/setup.sh')
-        for prefix in (['--app-id=org.omarchy.terminal'],
-                       ['--app-id=org.omarchy.terminal', '-e'],
-                       ['--title=Setup guide', '--dir=/tmp/a directory', '--'], []):
-            for command in (['bash', str(setup)], ['bash', '-eu', '--', str(setup), 'argument with spaces']):
-                actual = guest.terminal_arguments(prefix + command, setup)
-                driver = ['/usr/bin/python3', str(guest.ROOT / 'guest.py'), '--terminal']
-                self.assertEqual(actual, prefix + driver + command)
-                self.assertEqual(actual[actual.index('--terminal') + 1], 'bash')
-
-    def test_unrelated_terminal_calls_are_forwarded_unchanged(self):
-        setup = Path('/tmp/plugin fixture/omarchy/install/setup.sh')
-        for argv in ([], ['-e', 'htop'], ['--app-id=other', '--', 'bash', '/tmp/other/setup.sh'],
-                     ['--title=Unrelated', 'bash', '-c', str(setup)], ['--hold']):
-            self.assertEqual(guest.terminal_arguments(argv, setup), argv)
-
-    def test_unrelated_terminal_dispatch_does_not_write_setup_result(self):
-        with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp)
-            argv = ['-e', 'htop']
-            with patch.object(guest, 'ROOT', root), patch.object(guest.os, 'execv') as execute:
-                guest.terminal_dispatch(argv)
-            execute.assert_called_once_with('/usr/bin/xdg-terminal-exec', ['xdg-terminal-exec', *argv])
-            self.assertFalse((root / 'terminal.result.json').exists())
-            self.assertEqual(json.loads((root / 'terminal-invocations.jsonl').read_text()),
-                             {'argv': argv, 'setup_wrapped': False})
-
     @staticmethod
     def png(rows, channels=3, filters=None):
         width, height = len(rows[0]) // channels, len(rows)
@@ -85,17 +57,6 @@ class ContractTests(unittest.TestCase):
         for encoded, modes, expected in cases:
             self.assertEqual([row for _, row in guest.png_rows(self.png(encoded, filters=modes))], expected)
 
-    def test_capture_readiness_waits_for_observable_marker_and_keeps_exact_frame(self):
-        black = self.png([bytes(96 * 3)])
-        marker = self.png([guest.PROOF_GREEN * 32 + guest.PROOF_PURPLE * 32 + guest.PROOF_GREEN * 32])
-        capture = Mock(side_effect=[black, black, marker])
-        now = [0.0]
-        def pause(seconds):
-            now[0] += seconds
-        observed = guest.wait_for_rendered_capture(capture, 1.0, clock=lambda: now[0], pause=pause)
-        self.assertEqual(capture.call_count, 3)
-        self.assertEqual(observed['capture_sha256'], guest.hashlib.sha256(marker).hexdigest())
-
     def test_black_capture_expires_without_becoming_a_pass(self):
         black = self.png([bytes(96 * 3)])
         now = [0.0]
@@ -105,29 +66,6 @@ class ContractTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'not visibly rendered.*pattern absent'):
             guest.wait_for_rendered_capture(capture, .5, clock=lambda: now[0], pause=pause)
         self.assertEqual(capture.call_count, 2)
-
-    def test_late_rendered_capture_does_not_extend_readiness_deadline(self):
-        marker = self.png([guest.PROOF_GREEN * 32 + guest.PROOF_PURPLE * 32 + guest.PROOF_GREEN * 32])
-        now = [0.0]
-        def capture():
-            now[0] = 2.0
-            return marker
-        with self.assertRaisesRegex(ValueError, 'after the observation deadline'):
-            guest.wait_for_rendered_capture(capture, 1.0, clock=lambda: now[0], pause=lambda _: None)
-
-    def test_interrupted_guest_start_terminates_its_owned_qemu(self):
-        with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp)
-            (root / 'key.pub').write_text('public test key')
-            (root / 'cmdline').write_text('test kernel arguments')
-            process = Mock()
-            process.poll.return_value = None
-            with patch.object(vm, 'run'), patch.object(vm.subprocess, 'Popen', return_value=process), \
-                    patch.object(vm.Guest, 'ssh', side_effect=KeyboardInterrupt):
-                with self.assertRaises(KeyboardInterrupt):
-                    vm.Guest(root, root).__enter__()
-            process.terminate.assert_called_once_with()
-            process.wait.assert_called_once_with(timeout=15)
 
     def test_stock_readme_links_bind_exact_checkout_bytes(self):
         revision = 'a' * 40

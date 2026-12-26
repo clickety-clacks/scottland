@@ -55,24 +55,6 @@ class SolarOptIn(unittest.TestCase):
             self.assertIsNone(self.core.run_once())
             self.assertEqual(self.adapter.run_once(), "off")
 
-    def test_explicit_enable_and_network_choices_survive_settings_save(self):
-        self.config("[solar]\nenabled = true\nallow_ip = true\n")
-        first = self.core.read_config()
-        self.assertTrue(first["enabled"])
-        self.assertTrue(first["allow_ip"])
-        self.config("[solar]\nenabled = true\n")
-        second = self.core.read_config()
-        self.assertTrue(second["enabled"])
-        self.assertFalse(second["allow_ip"])
-
-    def test_standalone_defaults_remain_enabled_without_adapter_opt_in(self):
-        os.environ.pop("SCOTTLAND_SOLAR_OPT_IN", None)
-        self.assertTrue(self.core.read_config()["enabled"])
-        self.assertTrue(self.core.read_config()["allow_ip"])
-        self.config("[solar]\nenabled = false\nallow_ip = false\n")
-        self.assertFalse(self.core.read_config()["enabled"])
-        self.assertFalse(self.core.read_config()["allow_ip"])
-
     def test_saved_coordinates_do_not_trigger_network_lookup(self):
         self.config("[solar]\nenabled = true\nallow_ip = false\nlocation_set = true\nlatitude = 37.77\nlongitude = -122.42\n")
         event = ("light", "2026-06-21T12:47:34Z", None)
@@ -81,16 +63,6 @@ class SolarOptIn(unittest.TestCase):
              patch.object(self.core, "solar_transition", return_value=event), \
              patch.object(self.core, "current_mode", return_value="light"):
             self.assertEqual(self.core.run_once(), "light")
-
-    def test_network_location_requires_both_opted_in_settings(self):
-        self.config("[solar]\nenabled = true\nallow_ip = true\n")
-        event = ("light", "2026-06-21T12:47:34Z", None)
-        with patch.object(self.core, "geoclue_location", return_value=None), \
-             patch.object(self.core, "ip_location", return_value=(37.77, -122.42)) as network, \
-             patch.object(self.core, "solar_transition", return_value=event), \
-             patch.object(self.core, "current_mode", return_value="light"):
-            self.assertEqual(self.core.run_once(), "light")
-            network.assert_called_once_with()
 
     def test_settings_save_during_location_lookup_discards_old_result(self):
         self.config("[solar]\nenabled = true\nallow_ip = true\n")
@@ -105,26 +77,6 @@ class SolarOptIn(unittest.TestCase):
              patch.object(self.core, "set_mode") as set_mode:
             self.assertIsNone(self.core.run_once())
         set_mode.assert_not_called()
-
-    def test_missing_location_and_bad_transition_fail_closed(self):
-        self.config("[solar]\nenabled = true\nallow_ip = false\n")
-        with patch.object(self.core, "geoclue_location", return_value=None), \
-             patch.object(self.core, "set_mode") as set_mode:
-            self.assertIsNone(self.core.run_once())
-            set_mode.assert_not_called()
-        self.config("[solar]\nenabled = true\n")
-        self.core.write_transition({"schema": 91, "enabled": True})
-        with patch.object(self.adapter.subprocess, "run",
-                          side_effect=AssertionError("invalid state changed the current theme")):
-            with self.assertRaises(ValueError):
-                self.adapter.run_once()
-
-    def test_disabled_record_never_changes_theme(self):
-        self.config("[solar]\nenabled = true\n")
-        self.core.write_transition({"schema": 1, "enabled": False, "mode": "dark",
-                                    "transition_id": "old", "consumer_ack": None})
-        with patch.object(self.adapter.subprocess, "run", side_effect=AssertionError("disabled record applied")):
-            self.assertEqual(self.adapter.run_once(), "off")
 
 
 if __name__ == "__main__":

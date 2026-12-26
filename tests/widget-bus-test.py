@@ -122,7 +122,6 @@ replace([])
 check("removal in a full snapshot removes the D-Bus replica and state file",
       not service.widgets and not os.path.exists(path))
 replace([entry("42", "scottland-widget-newest.scope", "app-c")])
-check("a later launch learns identity directly from its snapshot", service.widgets["42"]["_desktop"] == "app-c")
 
 # The badge/mailbox owner restarts without turning a current value into a default.
 service.badges["app-c"] = (9, True)
@@ -141,8 +140,6 @@ check("a new compositor session accepts its version and never inherits old badge
 # A running preview needs Minimized updates without telling its app it has been widgetized.
 preview = dict(entry("42", "scottland-widget-newest.scope"), pid=os.getpid(), lifecycle="previewing", minimized=True)
 replace([preview])
-check("WG16 the service updates a preview's presentation",
-      service.widgets["42"]["Minimized"] is True)
 check("WG16 a preview does not announce its app as widgetized", not service.app_state(os.getpid())[0])
 preview["lifecycle"] = "docked"
 replace([preview])

@@ -68,7 +68,7 @@ attention-local-v0 revision 4; the Scottland window client and Agentd bridge are
 
 Action replies are validated before replacing a snapshot. Stale listed IDs are ignored; a
 window closing during marking or removal leaves the helper running for other sources/windows.
-Regression: `tests/attention-sources-test.py` exercises stale listings and both close races.
+`tests/state-regressions-test.py` closes a listed window, then checks that the running helper can mark another window.
 - Notifications: Scottland will redefine how notifications are shown and how they work (product owner,
   2026-10-01), as part of attention: the desktop's own notification surfaces and behavior replace the
   integration's where they conflict (C5). Not designed yet.
