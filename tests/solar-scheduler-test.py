@@ -423,4 +423,49 @@ else:
     malformed_fails_closed = False
 check("unsupported state schema is rejected instead of replayed", malformed_fails_closed)
 
+# Follow a real computed sunrise from the scheduler through a restarted adapter.
+# Supply the time/location and stand in for desktop preference and theme commands.
+journey_state = scratch / "journey-state"
+journey_transition = journey_state / "scottland/solar-transition.json"
+theme_file = scratch / ".local/state/omarchy/current/theme.name"
+theme_file.parent.mkdir(parents=True, exist_ok=True)
+fake_omarchy.write_text('#!/bin/sh\nprintf "%s\\n" "$3" > "$SOLAR_TEST_THEME"\n'
+                        'printf "%s\\n" "$3" >> "$SOLAR_TEST_INVOCATIONS"\n')
+invocations.unlink(missing_ok=True)
+journey_env = dict(restart_env, XDG_STATE_HOME=str(journey_state),
+                   SCOTTLAND_SOLAR_TRANSITION_FILE=str(journey_transition),
+                   SOLAR_TEST_THEME=str(theme_file))
+
+
+def consume_theme():
+    subprocess.run([sys.executable, adapter.__file__, "once"], env=journey_env,
+                   check=True, capture_output=True, text=True)
+
+
+with patch.object(core, "TRANSITION", journey_transition), patch.object(core, "set_mode"):
+    solar_config()
+    core.run_once(before_dawn, location)
+    consume_theme()
+    check("night schedule reaches the adapter theme command", theme_file.read_text().strip() == "Test Dark")
+    theme_file.write_text("Manual Night\n")
+    solar_config()
+    core.run_once(before_dawn, location)
+    consume_theme()
+    check("same-period save and adapter restart retain the published manual theme",
+          theme_file.read_text().strip() == "Manual Night")
+
+    east_coast = (40.71, -74.0)
+    solar_config(lat=east_coast[0], lon=east_coast[1])
+    core.run_once(before_dawn, east_coast)
+    consume_theme()
+    check("moving into daylight leaves the manual theme in place",
+          theme_file.read_text().strip() == "Manual Night")
+    # By the following dawn a new sunrise has occurred at the saved location.
+    core.run_once(before_dawn + timedelta(days=1), east_coast)
+    consume_theme()
+    consume_theme()
+    check("next sunrise reaches the theme command once across restarts",
+          theme_file.read_text().strip() == "Test Light"
+          and invocations.read_text().splitlines() == ["Test Dark", "Test Light"])
+
 print(f"{passed} solar scheduler checks passed")
