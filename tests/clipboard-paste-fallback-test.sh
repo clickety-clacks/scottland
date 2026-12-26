@@ -26,6 +26,10 @@ g++ -std=c++17 -Wall -Wextra -Werror \
   $(pkg-config --cflags gtk4) tests/clipboard-paste-target.cpp \
   $(pkg-config --libs gtk4) -o "$artifacts/clipboard-paste-target"
 
+cc -Wall -Wextra -Werror -shared -fPIC tests/clipboard-keyboard-trace.c \
+  $(pkg-config --cflags --libs wayland-server xkbcommon) -ldl -o "$artifacts/keyboard-trace.so"
+
+cases_failed=0
 started=0
 scratch=
 headless_dir=
@@ -75,12 +79,12 @@ run_mode() {
     unset SCOTTLAND_TEST_DISABLE_PRIMARY_SELECTION || true
   fi
   started=1
-  tests/headless.sh start
+  SCOTTLAND_TEST_PRELOAD="$artifacts/keyboard-trace.so" tests/headless.sh start
+  mkdir -m 700 -- "$artifacts/$mode"
   local console="$artifacts/$mode.log"
   if ! tests/headless.sh run python3 -u tests/clipboard-paste-fallback-headless.py \
-    "$mode" "$artifacts" "$artifacts/clipboard-paste-target" >"$console" 2>&1; then
-    cat "$console"
-    return 1
+    "$mode" "$artifacts/$mode" "$artifacts/clipboard-paste-target" "$headless_dir/wayfire.log" >"$console" 2>&1; then
+    cases_failed=1
   fi
   cat "$console"
   cp "$headless_dir/wayfire.log" "$artifacts/$mode-wayfire.log"
@@ -97,4 +101,5 @@ run_mode() {
 
 run_mode default
 run_mode fallback
-printf 'PASS GTK text and emoji plus Foot text in default and fallback sessions\n'
+((cases_failed == 0)) || exit 1
+printf 'PASS GTK and Foot paste, live layout change and held-modifier input\n'
