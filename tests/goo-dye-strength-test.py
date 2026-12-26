@@ -306,9 +306,8 @@ try:
                 assert changed(faint, current) and changed(current, strong), (scheme, state, "strength did not change the sleeping goo")
                 print(f"PASS goo {scheme} {state}: 0.25, 1 and 1.5 look the same asleep as awake, and stay distinct at rest", flush=True)
 
-        # A16's separate neutral term is unit-checked in state-dye-test.cpp. Pixel identity is not
-        # a valid integration assertion here: GO1's connected field may carry nearby state dye
-        # across a shared Goo surface, which GO23 intentionally scales.
+        # GO1's connected field can carry nearby state dye across a shared Goo surface,
+        # so GO23 can change these pixels even where the local dye term is neutral.
 finally:
     try:
         ipc("stipc/feed_key", {"key": "KEY_LEFTALT", "state": False})

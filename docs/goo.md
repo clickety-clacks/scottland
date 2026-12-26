@@ -242,7 +242,7 @@ Testing uses the isolated `Projects/scottland-goo` checkout and
 No live daily Intel desktop session or AMD test host real screen was installed, reloaded or used. Accordingly these
 rows say **implemented/headless checked**, not verified on a real login/display (AGENTS.md D2).
 `tests/goo-test.py` writes inspected screenshots and timings to `build/goo-evidence`.
-`tests/goo-model-test.cpp` checks finite input, curves, union exclusion, bridge/snap and thinning.
+At the time of this run, `tests/goo-model-test.cpp` checked finite input, curves, union exclusion, bridge/snap and thinning.
 
 | Check | Result |
 |---|---|
@@ -2728,8 +2728,8 @@ are translated without editing the input files. `tests/goo-density-ctl-test.py` 
 compatibility fixture, and the real Settings Enter scenario checks that Save retains legacy 1.5.
 `tests/build-config-test.sh` checks the generated user base as well as fragment precedence.
 
-The cooldown policy accepts supplied timestamps; `tests/goo-pickup-policy-test.sh` checks exact
-cooldown, reset, doubling, ceiling and check-frequency boundaries. The 75-second functional
+At the time of this review, `tests/goo-pickup-policy-test.sh` checked cooldown, reset, doubling,
+ceiling and check-frequency boundaries using supplied timestamps. The 75-second functional
 performance gate is removed. The real-client scenario checks a single content redraw and another
 after the last coast dye tick against captured film pixels while the final blue backdrop is identical before and after pickup.
 Mixing and transport have captured-pixel

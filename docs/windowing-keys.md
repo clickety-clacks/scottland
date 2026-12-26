@@ -566,9 +566,7 @@ one target crossing, exact settlement, zero's original easing/tolerance, both ho
 top/bottom edges, maximum overshoot, minimum scale, stable output/zone/target scale and rapid
 double-tap handoff to the existing widget morph. It checks widget hint restoration too.
 JSON samples, original screenshots and a cropped frame strip with a target-center guide remain
-beside the session directory. `tests/cycle-spring-unit.cpp` checks four amplitudes over 10,000
-samples each: bounded first peak, one crossing, monotone return, exact endpoints and continuous
-velocity at both joins. Compile it with `-Icore/plugin/src` into `build/`.
+beside the session directory.
 
 The branch-specific records below describe their original code, before this combined window-mode build.
 They are historical evidence; the final combined matrix is recorded separately.
