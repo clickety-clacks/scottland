@@ -20,7 +20,10 @@ rev=$(git -C "$root" rev-parse --verify --end-of-options "${SCOTTLAND_REVISION:-
 setup=(python3 "$runner" setup "$project" --repo "$root" --rev "$rev")
 if [[ $profile == -- ]]; then exec "${setup[@]}" -- "$@"; fi
 if (($#)); then echo "Unexpected arguments for $profile" >&2; exit 2; fi
-git -C "$root" cat-file -e "$rev:tests/journeys/run"
+if ! git -C "$root" cat-file -e "$rev:tests/journeys/run" 2>/dev/null; then
+  echo "Select a Scottland revision containing tests/journeys/run (missing at $rev)." >&2
+  exit 1
+fi
 case "$profile" in
   core)
     exec "${setup[@]}" -- tests/journeys/run sunlight ;;
@@ -28,12 +31,14 @@ case "$profile" in
     # The signed candidate, fixtures and backing image are staged on the VM host.
     exec "${setup[@]}" -- bash -c '
       set -eu
+      : "${1:?Set SCOTTLAND_VM_FIXTURES and repeat setup before the Omarchy VM run}"
+      : "${2:?Set SCOTTLAND_CANDIDATE_REVISION and repeat setup before the Omarchy VM run}"
       pool=${ORG_E2E_POOL_ROOT:?Select the linux-vm platform}
       export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0="$1/candidate/source"
       exec bwrap --unshare-user --unshare-net --bind / / --dev-bind /dev /dev -- \
         tests/journeys/run omarchy-release --candidate-dir "$1/candidate" --fixtures-dir "$1/fixtures" \
         --image-dir "$1/image" --source-sha "$2" --output-dir "$pool/results/$POOL_RUN_ID/omarchy"
-    ' omarchy "${SCOTTLAND_VM_FIXTURES:?Supply the reserved host’s fixture directory}" \
-      "${SCOTTLAND_CANDIDATE_REVISION:?Supply the signed candidate commit}" ;;
+    ' omarchy "${SCOTTLAND_VM_FIXTURES-}" \
+      "${SCOTTLAND_CANDIDATE_REVISION-}" ;;
   *) echo 'Supply -- followed by the new component’s native journey command.' >&2; exit 2 ;;
 esac

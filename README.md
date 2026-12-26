@@ -401,8 +401,7 @@ Rule: nothing under `core/` knows Omarchy exists. Omarchy integration lives only
 ## Creating a subproject
 
 Run `tools/setup-subproject` with no arguments during fleet checkout setup to
-prepare the separate Core and Omarchy source roots. Supply the signed VM fixture
-settings below. Use `tests/journeys/run setup` for the checkout-local compositor
+prepare the separate Core and Omarchy source roots. You can prepare these harnesses before reserving a VM. Use `tests/journeys/run setup` for the checkout-local compositor
 build.
 
 Use `tools/setup-subproject DIRECTORY` on a fleet submission client to
@@ -415,11 +414,15 @@ Repeating setup refreshes the source and preserves your local journey edits.
   From that directory run `sh org-e2e/run linux`. Compositor journeys use
   the separate checkout-local build and headless testing procedure.
 * `tools/setup-subproject components/omarchy` stages the offline signed
-  release journey. Set `SCOTTLAND_VM_FIXTURES` to the reserved VM host's
+  release journey. Before running the VM, set `SCOTTLAND_VM_FIXTURES` to the reserved VM host's
   fixture directory containing `candidate/`, `fixtures/` and `image/`.
-  Set `SCOTTLAND_CANDIDATE_REVISION` to the signed candidate's commit.
+  Set `SCOTTLAND_CANDIDATE_REVISION` to the signed candidate's commit. Repeat setup to capture both values in the staged command.
   Run `sh org-e2e/run linux-vm --memory-mib 5632 --cpus 4` from the
   component directory. The suite writes its receipt under the job results.
 * For another component, commit its native command and pass it after `--`,
   for example `tools/setup-subproject components/editor -- tests/editor/run`.
   The command runs from the staged source root on the selected platform.
+
+Setup captures the current fixture settings in the managed source and command
+bundle. After selecting or changing fixtures, rerun the same setup command.
+The refresh preserves custom journey scripts, launchers and extra input files.
