@@ -81,7 +81,8 @@ def fetch_image(name, folder):
 
 
 class Machine:
-    def __init__(self, image, state, output):
+    def __init__(self, image, state, output, *, tablet=False):
+        self.tablet = tablet
         self.image, self.state, self.output, self.shots = image, state, output, 0
         self.kernel, self.initrd = image / "vmlinuz", image / "initrd"
         self.process = None
@@ -97,9 +98,10 @@ class Machine:
         with socket.socket() as listener:
             listener.bind(("127.0.0.1", 0))
             self.port = listener.getsockname()[1]
+        devices = ["-device", "qemu-xhci,id=test-usb", "-device", "usb-tablet,bus=test-usb.0"] if self.tablet else []
         with open(self.output / "qemu.log", "ab") as log:
             self.process = subprocess.Popen([
-                "qemu-system-x86_64", "-enable-kvm", "-cpu", "host", "-machine", "q35", "-smp", "4", "-m", "4G",
+                "qemu-system-x86_64", *devices, "-enable-kvm", "-cpu", "host", "-machine", "q35", "-smp", "4", "-m", "4G",
                 "-uuid", str(uuid.uuid4()), "-kernel", str(self.kernel), "-initrd", str(self.initrd),
                 "-append", (self.image / "cmdline").read_text().strip(),
                 "-drive", f"file={self.state}/disk.qcow2,format=qcow2,if=virtio",
