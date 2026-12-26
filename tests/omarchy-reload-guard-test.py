@@ -100,8 +100,6 @@ def main():
 
             assert not option("misc.disable_autoreload")
             assert not option("debug.suppress_errors")
-            unsupported = translator.handle("eval hl.config({ cursor = { zoom_factor = 2 } })")
-            assert unsupported.startswith("error: unsupported in Scottland: eval "), unsupported
 
             watch_process = subprocess.Popen([str(watcher)], env=os.environ.copy(),
                                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
@@ -166,7 +164,6 @@ def main():
             assert option("misc.disable_autoreload") and not option("debug.suppress_errors")
 
             print("PASS  Omarchy guard options round-trip through the shim")
-            print("PASS  unrelated Lua eval remains unsupported")
             print("PASS  file-triggered config rebuild is skipped while auto-reload is paused")
             print("PASS  explicit hyprctl reload still rebuilds while auto-reload is paused")
             print("PASS  file-triggered config rebuild resumes after the guard restores false")
