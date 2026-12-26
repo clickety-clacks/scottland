@@ -949,7 +949,8 @@ case ${1:-} in
         exit 1
       fi
       if [[ -n $(find "$dir" -mindepth 1 -maxdepth 1 ! -name .scottland-headless-owner ! -name runtime ! -name tmp -print -quit) || \
-            -n $(find "$runtime_scratch" -mindepth 1 -print -quit) || \
+            -n $(find "$runtime_scratch" -mindepth 1 ! -path "$runtime_scratch/systemd" \
+                    ! -path "$runtime_scratch/systemd/private" -print -quit) || \
             -n $(find "$tmp_scratch" -mindepth 1 -print -quit) ]]; then
         echo 'headless scratch is not fresh; stop it or choose a fresh directory' >&2
         exit 1
