@@ -5,6 +5,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use crate::command_error;
+
 use serde_json::Value;
 
 const USAGE: &str =
@@ -111,7 +113,8 @@ pub(super) fn power_on() -> Result<(), String> {
 }
 
 fn output_power(args: &[&str], action: &str) -> Result<Output, String> {
-    let mut command = Command::new(scottland_hooks().join("libexec/scottland-output-power"));
+    let mut command =
+        Command::new(scottland::dirs::hooks_dir().join("libexec/scottland-output-power"));
     command.args(args).arg(action);
     command
         .output()
@@ -193,7 +196,7 @@ fn set_scale(action: &str) -> Result<(), String> {
 
 fn apply_scale(name: &str, target: f64, session_only: bool) -> Result<f64, String> {
     let value = scale_text(target);
-    let mut command = Command::new(scottland_hooks().join("libexec/scottland-output"));
+    let mut command = Command::new(scottland::dirs::hooks_dir().join("libexec/scottland-output"));
     command.args(["set", name, "--scale", &value]);
     if session_only {
         command.arg("--session-only");
@@ -227,7 +230,7 @@ fn output_by_name(name: &str) -> Result<OutputInfo, String> {
 }
 
 fn list_outputs() -> Result<Vec<OutputInfo>, String> {
-    let mut command = Command::new(scottland_hooks().join("libexec/scottland-output"));
+    let mut command = Command::new(scottland::dirs::hooks_dir().join("libexec/scottland-output"));
     command.arg("list");
     parse_outputs(command)
 }
@@ -545,22 +548,6 @@ pub(super) fn valid_name(value: &str) -> bool {
         && value
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
-}
-
-fn scottland_hooks() -> PathBuf {
-    scottland::dirs::hooks_dir()
-}
-
-fn command_error(output: Output, action: &str) -> String {
-    let detail = String::from_utf8_lossy(&output.stderr).trim().to_owned();
-    if detail.is_empty() {
-        output.status.code().map_or_else(
-            || format!("{action}: terminated by signal"),
-            |code| format!("{action}: exit status {code}"),
-        )
-    } else {
-        format!("{action}: {detail}")
-    }
 }
 
 #[cfg(test)]

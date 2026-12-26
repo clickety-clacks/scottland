@@ -169,19 +169,12 @@ pub(super) fn watch() -> Result<(), String> {
 }
 
 fn handle_watch_event(event: WatchEvent) {
-    match event {
-        WatchEvent::Appearance | WatchEvent::Accent => {
-            if let Err(error) = appearance::apply_current() {
-                eprintln!("scottland-display: {error}");
-            }
-        }
-        WatchEvent::Theme => {
-            if let Err(error) = appearance::apply_current() {
-                eprintln!("scottland-display: {error}");
-            }
-            if let Err(error) = appearance::push_terminal_theme() {
-                eprintln!("scottland-display: {error}");
-            }
+    if let Err(error) = appearance::apply_current() {
+        eprintln!("scottland-display: {error}");
+    }
+    if event == WatchEvent::Theme {
+        if let Err(error) = appearance::push_terminal_theme() {
+            eprintln!("scottland-display: {error}");
         }
     }
 }
