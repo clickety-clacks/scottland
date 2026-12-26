@@ -1016,7 +1016,7 @@ try:
     pointer(x, y)
     button("BTN_MIDDLE", True)
     wait(lambda: hold_offer().get("active") and state()["mouse_middle_dragging"],
-         timeout=5, what="pair offer before the partner closes")
+         timeout=5, what="pair offer before the partner unmaps")
     command("hide", "A")
     wait(lambda: not any(row.get("title") == "Middle-A" for row in views()), what="partner A unmaps mid-offer")
     button("BTN_MIDDLE", False)
