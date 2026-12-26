@@ -566,9 +566,7 @@ one target crossing, exact settlement, zero's original easing/tolerance, both ho
 top/bottom edges, maximum overshoot, minimum scale, stable output/zone/target scale and rapid
 double-tap handoff to the existing widget morph. It checks widget hint restoration too.
 JSON samples, original screenshots and a cropped frame strip with a target-center guide remain
-beside the session directory. `tests/cycle-spring-unit.cpp` checks four amplitudes over 10,000
-samples each: bounded first peak, one crossing, monotone return, exact endpoints and continuous
-velocity at both joins. Compile it with `-Icore/plugin/src` into `build/`.
+beside the session directory.
 
 The branch-specific records below describe their original code, before this combined window-mode build.
 They are historical evidence; the final combined matrix is recorded separately.
@@ -582,8 +580,8 @@ chords, KL7 claims, selected/focused targeting, live settings, fullscreen and wi
 Screenshots and sampled states are retained beside the isolated session directory.
 
 
-`tests/windowing-unit.sh` compiles the pure algorithms/controller in an isolated temporary
-directory. `tests/windowing-test.sh` requires `SCOTTLAND_HEADLESS_DIR`, starts a private widget bus,
+`tests/windowing-unit.sh` checks remembered placement and compares overlap costs with a reference
+grid in an isolated temporary directory. `tests/windowing-test.sh` requires `SCOTTLAND_HEADLESS_DIR`, starts a private widget bus,
 drives real stipc keyboard/pointer input, records received app keys, checks cycle and memory state,
 and reloads a copied library under open windows. Artifacts (key records, screenshots, Wayfire log)
 are saved beside that session directory. `tests/widgets-test.sh` supplies widget/attention/fullscreen

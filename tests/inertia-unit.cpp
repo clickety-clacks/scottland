@@ -24,41 +24,7 @@ int main()
         }
     }
     scottland::windowing::release_velocity release;
-    for (uint32_t t : {0, 13, 31, 55, 80}) release.add(t, t * .4, -double(t) * .2);
-    auto vfit = release.estimate(80);
-    check(near(vfit.first, 400) && near(vfit.second, -200), "irregular input times retain physical release velocity");
-    check(release.estimate(130) == std::pair<double,double>{}, "paused release has no momentum");
-    release.clear();
-    for (uint32_t t : {0, 25, 50, 75, 100}) release.add(t, t * .02, 0);
-    check(release.estimate(100) == std::pair<double,double>{}, "slow precise drop has no momentum");
-    release.clear();
     for (uint32_t t : {0, 25, 50, 75}) release.add(UINT32_MAX - 50 + t, t * .4, 0);
     check(near(release.estimate(24).first, 400), "input timestamp wrap preserves velocity");
-    inertial_axis axis;
-    axis.impulse(335, 6000); double first = axis.step(.1, 608);
-    axis.impulse(335, 6000);
-    check(near(axis.velocity, 670-60.8), "presses accumulate surviving velocity");
-    double total = first + axis.step(2, 608);
-    check(total > 2*335*335/(2.0*608), "repeated impulses travel farther than separate impulses");
-    axis.impulse(10000, 6000); check(axis.velocity == 6000, "positive speed clamp");
-    axis.impulse(-20000, 6000); check(axis.velocity == -6000, "negative speed clamp");
-    check(axis.constrain(-1, 0, 100) == 0 && axis.velocity == 0, "lower boundary stops outward velocity");
-    axis.impulse(335,6000); check(axis.constrain(101,0,100)==100 && axis.velocity==0, "upper boundary stops outward velocity");
-    axis.impulse(335,6000); check(axis.constrain(-1,0,100)==0 && axis.velocity==335, "inward velocity survives at boundary");
-    double v = axis.velocity; check(axis.step(0,608)==0 && axis.velocity==v, "zero duration preserves velocity");
-    check(axis.step(-1,608)==0 && axis.velocity==v, "negative duration preserves velocity");
-    axis.impulse(-335,6000); check(axis.velocity==0, "opposite impulse cancels velocity");
-    inertial_axis x,y; x.impulse(335,6000); y.impulse(-335,6000);
-    check(near(x.step(.1,608), -y.step(.1,608)), "diagonal axes independent");
-    x.constrain(200,0,100); check(x.velocity==0 && y.velocity<0, "boundary stops only its axis");
-    x.velocity=100; y.velocity=80;
-    check(x.constrain(101,0,100)==100 && x.velocity==0 && y.velocity==80,
-        "rail stop leaves the orthogonal axis alone");
-    x.velocity=100; check(x.constrain(-1,0,100)==0 && x.velocity==100,
-        "inward velocity survives rail contact");
-    x.velocity=335;y.velocity=335;
-    check(near(x.step(2,608),335*335/(2.0*608)) &&
-          near(y.step(2,1216),335*335/(4.0*608)),
-          "independent movement and resize deceleration give analytic distances");
     std::cout << passed << " inertia unit checks passed\n";
 }

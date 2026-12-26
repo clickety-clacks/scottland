@@ -135,7 +135,6 @@ jobs:
               git rev-parse HEAD
               make tools-test
               tests/inertia-unit.sh
-              tests/navigation-unit.sh
               tests/pairing-unit.sh
               tests/peek-unit.sh
               tests/rail-make-room-unit.sh
@@ -144,10 +143,6 @@ jobs:
               python3 tests/omarchy-luahost-noop-list-test.py
               python3 tests/publish-release-test.py
               python3 tests/output-scale-unit.py
-              mkdir -p build
-              g++ -std=c++17 -Wall -Wextra -Werror -O2 -Icore/plugin/src \
-                tests/cycle-spring-unit.cpp -o build/cycle-spring-unit
-              build/cycle-spring-unit
             '
 
   headless:

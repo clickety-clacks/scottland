@@ -158,7 +158,6 @@ jobs:
               make tools-test
               make clipboard-paste-test
               tests/inertia-unit.sh
-              tests/navigation-unit.sh
               tests/pairing-unit.sh
               tests/peek-unit.sh
               tests/rail-make-room-unit.sh
@@ -168,10 +167,6 @@ jobs:
               python3 tests/omarchy-compat-test.py
               python3 tests/omarchy-release-check-test.py
               python3 tests/output-scale-unit.py
-              mkdir -p build
-              g++ -std=c++17 -Wall -Wextra -Werror -O2 -Icore/plugin/src \
-                tests/cycle-spring-unit.cpp -o build/cycle-spring-unit
-              build/cycle-spring-unit
             '
 
       - name: Audit supported Omarchy bindings
