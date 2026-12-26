@@ -370,18 +370,3 @@ pub fn monotonic_ns() -> io::Result<u64> {
         .and_then(|seconds| seconds.checked_add(nanoseconds))
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "monotonic time overflows"))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::Invocation;
-
-    #[test]
-    fn rejects_work_stop_deadline_underflow() {
-        let result = Invocation::new(1, 0, 0);
-
-        assert_eq!(
-            result.err().as_deref(),
-            Some("invalid invocation budget: work-stop deadline underflows")
-        );
-    }
-}

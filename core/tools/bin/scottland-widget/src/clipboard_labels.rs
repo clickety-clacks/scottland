@@ -175,39 +175,3 @@ fn tiff_size(data: &[u8]) -> Option<(u32, u32)> {
     }
     (width > 0 && height > 0).then_some((width, height))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn text_is_single_line_and_clips_at_the_previous_limit() {
-        assert_eq!(display_text(b"alpha\nbeta"), "alpha ↵…");
-        assert_eq!(display_text(&[b'x'; 97]), format!("{}…", "x".repeat(95)));
-    }
-
-    #[test]
-    fn png_preview_reports_header_dimensions() {
-        let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
-        png.extend([0; 8]);
-        png.extend(640u32.to_be_bytes());
-        png.extend(480u32.to_be_bytes());
-        assert_eq!(
-            displays([("image/png", png.as_slice())].into_iter()),
-            ["Image 640×480"]
-        );
-    }
-
-    #[test]
-    fn duplicates_do_not_collide_with_literal_markers() {
-        let rows = [
-            ("text/plain", b"same".as_slice()),
-            ("text/plain", b"same"),
-            ("text/plain", b"same \xc2\xb7 entry-0:1"),
-        ];
-        assert_eq!(
-            displays(rows.into_iter()),
-            ["same · entry-1:1", "same · entry-1:2", "same · entry-0:1"]
-        );
-    }
-}

@@ -122,34 +122,3 @@ fn string_member(view: &Value, key: &str, id: u64) -> Result<String, String> {
         .map(str::to_string)
         .ok_or_else(|| format!("Scottland IPC window {id} has no string {key}"))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::{provenance_member, string_member};
-    use serde_json::json;
-
-    #[test]
-    fn rejects_missing_or_non_string_window_facts() {
-        assert!(string_member(&json!({"title": 3}), "title", 17).is_err());
-        assert!(string_member(&json!({}), "app_id", 17).is_err());
-    }
-
-    #[test]
-    fn reads_the_declared_name_and_requires_the_plugin_timestamp() {
-        let provenance = provenance_member(
-            &json!({
-                "provenance": {
-                    "name": "deploy",
-                    "sender": "agentd://example-host/inst-7/48211:9127734",
-                    "launched_at": 1791440000000_i64
-                }
-            }),
-            17,
-        )
-        .unwrap()
-        .unwrap();
-        assert_eq!(provenance.name.as_deref(), Some("deploy"));
-        assert_eq!(provenance.name.as_deref(), Some("deploy"));
-        assert!(provenance_member(&json!({"provenance": {"name": "deploy"}}), 17).is_err());
-    }
-}

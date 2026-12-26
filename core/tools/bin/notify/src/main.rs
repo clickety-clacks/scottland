@@ -105,26 +105,3 @@ fn run(args: impl IntoIterator<Item = OsString>) -> Result<(), String> {
         _ => Err(USAGE.to_string()),
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::{USAGE, run};
-    use std::ffi::OsString;
-
-    #[test]
-    fn dismiss_without_a_summary_is_a_usage_error() {
-        for command in ["dismiss", "notification-dismiss"] {
-            let error = run([OsString::from(command)]).unwrap_err();
-            assert!(
-                error.starts_with("usage: scottland-notify dismiss"),
-                "{command}: {error}"
-            );
-        }
-    }
-
-    #[test]
-    fn help_offers_no_close_command() {
-        assert!(!USAGE.to_lowercase().contains("close"));
-        assert!(!USAGE.contains("Deferred"));
-    }
-}

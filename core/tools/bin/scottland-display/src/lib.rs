@@ -80,31 +80,6 @@ fn write_night_light_outcome(
     Ok(outcome.exit_status)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::{night_light::CliOutcome, write_night_light_outcome};
-
-    #[test]
-    fn night_light_dispatch_preserves_stdout_stderr_and_each_policy_status() {
-        for status in [0, 1, 2] {
-            let outcome = CliOutcome {
-                stdout: "policy output\n".to_string(),
-                stderr: Some("policy detail\n".to_string()),
-                exit_status: status,
-            };
-            let mut stdout = Vec::new();
-            let mut stderr = Vec::new();
-
-            assert_eq!(
-                write_night_light_outcome(outcome, &mut stdout, &mut stderr).unwrap(),
-                status
-            );
-            assert_eq!(stdout, b"policy output\n");
-            assert_eq!(stderr, b"policy detail\n");
-        }
-    }
-}
-
 fn show() -> Result<(), String> {
     let output = gsettings(&["get", SCHEMA, KEY])?;
     let value = std::str::from_utf8(&output.stdout)

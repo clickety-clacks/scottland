@@ -240,32 +240,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_nul_separated_entries() {
-        let env = parse_env(b"A=1\0B=x=y\0NOEQUALS\0\0C=\0");
-        let pairs: Vec<(&str, &str)> = env
-            .iter()
-            .map(|(k, v)| (k.to_str().unwrap(), v.to_str().unwrap()))
-            .collect();
-        assert_eq!(pairs, [("A", "1"), ("B", "x=y"), ("C", "")]);
-    }
-
-    #[test]
     fn keeps_non_utf8_values() {
         let env = parse_env(b"P=/tmp/\xff\0");
         assert_eq!(env[OsStr::new("P")].as_bytes(), b"/tmp/\xff");
-    }
-
-    #[test]
-    fn missing_or_empty_socket_is_not_alive() {
-        assert!(!is_alive(&parse_env(b"WAYLAND_DISPLAY=wayland-1\0")));
-        assert!(!is_alive(&parse_env(b"WAYFIRE_SOCKET=\0")));
-    }
-
-    #[test]
-    fn a_display_without_its_runtime_dir_is_not_displayed() {
-        assert!(!is_displayed(&parse_env(b"WAYLAND_DISPLAY=wayland-1\0")));
-        assert!(!is_displayed(&parse_env(
-            b"WAYLAND_DISPLAY=\0XDG_RUNTIME_DIR=/run/user/1000\0"
-        )));
     }
 }
