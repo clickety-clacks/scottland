@@ -106,24 +106,35 @@ cover_drag() {  # cover_drag x1 y1 x2 y2 expected-view-id; don't move a differen
 # bystander_check <label> <title> <mapped cards> <link's app id> <its widget view, 0 while pending>
 # Maps a window of an app no widget was launched for, checks it stays an ordinary window and no
 # widget link adopts it, then closes it.
-bystander_check() {
-  local label=$1 title=$2 cards=$3 link_app=$4 link_view=$5 i
-  (tests/headless.sh run foot --app-id scottland-test-bystander -T "$title" -W 40x10 sh -c 'exec sleep 3600' >/dev/null 2>&1 &)
-  for i in $(seq 30); do [ -n "$(view_field "$title" "v['id']")" ] && break; sleep 0.1; done
+# Its expected frame is $bystander_baseline: the same window mapped before any widget was launched,
+# placed by Wayfire's place plugin alone (centered; Scottland's widget placement not involved).
+map_bystander() {  # map_bystander <title>: map it and wait for it
+  local i
+  (tests/headless.sh run foot --app-id scottland-test-bystander -T "$1" -W 40x10 sh -c 'exec sleep 3600' >/dev/null 2>&1 &)
+  for i in $(seq 30); do [ -n "$(view_field "$1" "v['id']")" ] && break; sleep 0.1; done
   sleep 0.3
+}
+close_bystander() {
+  local i
+  h window-rules/close-view "{\"id\": $(view_field "$1" "v['id']")}"
+  for i in $(seq 30); do [ -z "$(view_field "$1" "v['id']")" ] && break; sleep 0.1; done
+}
+bystander_check() {
+  local label=$1 title=$2 cards=$3 link_app=$4 link_view=$5
+  map_bystander "$title"
   local layout model listed
   layout=$(views); model=$(ipc scottland/widgets); listed=$(ipc window-rules/list-views)
   printf '%s\n' "$layout" >"$artifacts/$title-layout.json"
   printf '%s\n' "$model" >"$artifacts/$title-widgets.json"
-  check "$label an unrelated app's window maps as an ordinary window, off the rail" python3 -c '
+  check "$label an unrelated app's window maps as an ordinary window, where Wayfire alone places it" python3 -c '
 import json,sys
-layout,listed,title,screen_w=json.loads(sys.argv[1]),json.loads(sys.argv[2]),sys.argv[3],int(sys.argv[4])
+layout,listed,title,expected=json.loads(sys.argv[1]),json.loads(sys.argv[2]),sys.argv[3],[int(n) for n in sys.argv[4].split()]
 v=[v for v in layout["views"] if v["title"]==title]
 on_top=[l["always-on-top"] for l in listed if l["title"]==title]
-ok=len(v)==1 and not v[0]["widget"] and not v[0]["widgetized"] and not v[0]["hidden"] and \
-   v[0]["frame"]["x"]+v[0]["frame"]["width"] < screen_w-40 and on_top==[False]
-if not ok: print(f"bystander={v!r} always-on-top={on_top!r}", file=sys.stderr)
-sys.exit(0 if ok else 1)' "$layout" "$listed" "$title" "$screen_w"
+ok=len(expected)==4 and len(v)==1 and not v[0]["widget"] and not v[0]["widgetized"] and not v[0]["hidden"] and \
+   on_top==[False] and all(abs(round(v[0]["frame"][k])-e)<=1 for k,e in zip(("x","y","width","height"),expected))
+if not ok: print(f"bystander={v!r} always-on-top={on_top!r} expected frame={expected!r}", file=sys.stderr)
+sys.exit(0 if ok else 1)' "$layout" "$listed" "$title" "$bystander_baseline"
   check "$label ...and no widget link took it: cards and links unchanged" python3 -c '
 import json,sys
 layout,model,title,cards,link_app,link_view=json.loads(sys.argv[1]),json.loads(sys.argv[2]),sys.argv[3],int(sys.argv[4]),sys.argv[5],int(sys.argv[6])
@@ -133,8 +144,7 @@ ok=sum(1 for v in layout["views"] if v["widget"])==cards and len(link)==1 and li
    not any(l["widget_view"] in mine for l in links)
 if not ok: print(f"links={links!r} bystander={mine!r}", file=sys.stderr)
 sys.exit(0 if ok else 1)' "$layout" "$model" "$title" "$cards" "$link_app" "$link_view"
-  h window-rules/close-view "{\"id\": $(view_field "$title" "v['id']")}"
-  for i in $(seq 30); do [ -z "$(view_field "$title" "v['id']")" ] && break; sleep 0.1; done
+  close_bystander "$title"
 }
 
 # A test widget that never shows a window (for the launch timeout), found via SCOTTLAND_WIDGET_PATH.
@@ -313,6 +323,11 @@ tests/headless.sh run gdbus monitor --session --dest org.scottland.Widgets >"$si
 monitor_pid=$!
 h wayfire/set-config-options '{"scottland/sounds":false}'
 screen_w=$(ipc window-rules/list-outputs | python3 -c "import json,sys; print(int(json.load(sys.stdin)[0]['geometry']['width']))")
+# Control placement for the WG2 bystander checks, before any widget link exists.
+map_bystander bystander-control
+bystander_baseline=$(view_field bystander-control "round(f['x']), round(f['y']), round(f['width']), round(f['height'])" | tr -d ,)
+printf '%s\n' "$bystander_baseline" >"$artifacts/bystander-control-frame.txt"
+close_bystander bystander-control
 
 # Input-edge regressions use this same private session and close only their own windows.
 tests/headless.sh run python3 tests/widget-input-test.py --log \
@@ -1302,7 +1317,7 @@ if not ok: print(f"links={links!r} cards={cards!r}", file=sys.stderr)
 sys.exit(0 if ok else 1)' "$descend_model" "$descend_views" "$screen_w" "$drop_y"
 descend_launcher=$(python3 -c 'import json,sys; w=json.load(sys.stdin)["widgets"]; print(w[0]["launcher_pid"] if w else "")' <<<"$descend_model")
 check "WG5 (no scope) ...its launch runs outside any scope" \
-  bash -c "[ -n '$descend_launcher' ] && ! grep -q 'scottland-widget-' /proc/$descend_launcher/cgroup"
+  bash -c "[[ '$descend_launcher' =~ ^[1-9][0-9]*$ ]] && cgroup=\$(cat /proc/$descend_launcher/cgroup) && [ -n \"\$cgroup\" ] && ! grep -q 'scottland-widget-' <<<\"\$cgroup\""
 descend_card=$(python3 -c 'import json,sys; w=json.load(sys.stdin)["widgets"]; print(w[0]["widget_view"] if w else 0)' <<<"$descend_model")
 bystander_check "WG2 (all cards mapped, no scope)" bystander-settled-noscope 1 foot "$descend_card"
 id=$(widget_id)
