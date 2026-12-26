@@ -185,10 +185,10 @@ hooks:
 # helpers, and the user's own session is untouched.
 # Fleet contributor builds prepare each declared component before the native checks.
 ifneq ($(or $(ORG_E2E_RUNNER),$(shell command -v org-e2e)),)
-test-hooks: setup
+fleet_setup := setup
 endif
 
-test-hooks: plugin tools
+test-hooks: $(fleet_setup) plugin tools
 	$(MAKE) --no-print-directory hooks HOOKS_DIR=$(CURDIR)/build/hooks
 
 dev-uninstall:
