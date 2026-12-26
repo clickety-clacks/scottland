@@ -163,6 +163,7 @@ def drag(app_id, x, y=None, cancel=False, finger=False, audit_held=False):
     time.sleep(0.7)
 
 
+session_dir = Path(os.environ["SCOTTLAND_SESSION_DIR"])
 clients = {}
 work = tempfile.TemporaryDirectory(prefix="scottland-model-test-")
 
@@ -197,8 +198,7 @@ while True:
 
 def reload_plugin():
     global ipc
-    runtime = Path(os.environ["XDG_RUNTIME_DIR"]) / "scottland"
-    mark = runtime / (os.environ["WAYLAND_DISPLAY"] + ".reloading")
+    mark = session_dir / (os.environ["WAYLAND_DISPLAY"] + ".reloading")
     fresh = Path(work.name) / f"libscottland-{time.monotonic_ns()}.so"
     shutil.copyfile("build/libscottland.so", fresh)
     plugins = ipc.call("wayfire/get-config-option", {"option": "core/plugins"})["value"]
@@ -343,7 +343,7 @@ try:
                     "application://" + desktop + ".desktop", "2", "count", "x", "9", "count-visible", "b", "true"], check=True)
     time.sleep(0.4)
     audit("badge before restart")
-    bus_pid_file = Path(os.environ["XDG_RUNTIME_DIR"]) / "scottland" / (os.environ["WAYLAND_DISPLAY"] + ".widget-bus.pid")
+    bus_pid_file = session_dir / (os.environ["WAYLAND_DISPLAY"] + ".widget-bus.pid")
     bus_pid = int(bus_pid_file.read_text().splitlines()[0])
     os.kill(bus_pid, 15)
     subprocess.run([str(Path(os.environ["SCOTTLAND_HOOKS"]) / "reload.d/08-widget-bus")], check=True)
