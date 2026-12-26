@@ -11,7 +11,9 @@ Run `tests/journeys/run --help` to list the journeys. For example,
 across output power changes and reloads. Its evidence is under the unique
 `build/output-power-reload.*` directory printed by the test. The clipboard
 suite puts its evidence in `build/clipboard-paste-fallback-evidence` and
-requires a fresh evidence path for each run. Keep separate checkouts per job.
+requires a fresh evidence path for each run. The window-tint journey keeps
+its evidence in `build/item2-tint.*/evidence-*` and window-hints uses
+`build/item2-acceptance.*/evidence-*`. Keep separate checkouts per job.
 
 Run `tests/journeys/run sunlight` for the standalone solar rows in the test
 manifest. The VM journeys take the native suite's arguments and return its

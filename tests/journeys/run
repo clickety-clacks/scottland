@@ -22,6 +22,7 @@ HELP
 command=${1:-}
 if (($#)); then shift; fi
 case "$command" in
+  output-reload) exec "$repo/tests/output-power-reload-test.sh" "$@" ;;
   omarchy-version) exec python3 "$repo/tests/omarchy-vm-version-test.py" "$@" ;;
   omarchy-release) exec python3 "$repo/tests/omarchy-vm-release-check.py" "$@" ;;
 esac
@@ -35,18 +36,19 @@ case "$command" in
     ;;
   stage) exec tests/journeys/stage ;;
   clipboard) export SCOTTLAND_HEADLESS_ISOLATION=1; exec tests/clipboard-paste-fallback-test.sh ;;
-  output-reload) exec tests/output-power-reload-test.sh ;;
   window-tint) export I=tint; exec tests/driver.sh ;;
   window-hints) export I=acceptance; exec tests/driver.sh ;;
   sunlight)
     found=0
+    failed=0
     while IFS=$'\t' read -r row venue dependency; do
       if [[ $venue == standalone && $row == tests/solar-*test.py ]]; then
-        python3 "$row"
+        python3 "$row" </dev/null || failed=1
         found=1
       fi
     done < .github/scripts/standalone-rows.tsv
     ((found)) || { echo 'No standalone solar tests registered' >&2; exit 1; }
+    exit "$failed"
     ;;
   --help|-h) usage ;;
   *) usage >&2; exit 2 ;;
