@@ -69,6 +69,7 @@ jobs:
               mkdir -p build/e2e
               bash tests/goo-change-count-test.sh > build/e2e/change-count.log 2>&1; echo "change-count exit $?" | tee -a build/e2e/summary.txt
               grep -v ^PASS build/e2e/change-count.log
+              mkdir -m 700 build/s1 build/s2
               SCOTTLAND_TEST_SCRATCH=$PWD/build/s1 SCOTTLAND_HEADLESS_DIR=$PWD/build/s1/session tests/goo-test.sh; s=$?; echo "goo-test exit $s" | tee -a build/e2e/summary.txt; status=$((status|s))
               SCOTTLAND_TEST_SCRATCH=$PWD/build/s2 SCOTTLAND_HEADLESS_DIR=$PWD/build/s2/session tests/goo-one-dye-test.sh build/e2e/one-dye; s=$?; echo "goo-one-dye exit $s" | tee -a build/e2e/summary.txt; status=$((status|s))
               grep -h "^FAIL\|^RESULT" build/goo-evidence/results.log build/e2e/one-dye/results.log
@@ -82,4 +83,6 @@ jobs:
           path: |
             build/e2e/
             build/goo-evidence/
+            build/s1/session/wayfire.log
+            build/s2/session/wayfire.log
           if-no-files-found: warn
