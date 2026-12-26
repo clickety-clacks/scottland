@@ -7,8 +7,10 @@ mod process;
 mod recipe;
 mod service;
 
+use invocation::ensure_work;
 use scottland::{dirs, session};
 use serde_json::to_writer;
+use std::collections::BTreeSet;
 use std::env;
 use std::ffi::{OsStr, OsString};
 use std::io::{self, Write};
@@ -106,84 +108,66 @@ fn run() -> ExitCode {
 }
 
 fn execute(options: &Options, invocation: Option<&invocation::Invocation>) -> Result<bool, String> {
-    if let Some(invocation) = invocation {
-        invocation.ensure_work()?;
-    }
+    ensure_work(invocation)?;
     let selected = session::current(options.display.as_deref())
         .map_err(|error| format!("cannot select a running Scottland session: {error}"))?;
-    if let Some(invocation) = invocation {
-        invocation.ensure_work()?;
-    }
+    ensure_work(invocation)?;
     let socket = selected
         .wayfire_socket()
         .ok_or_else(|| "the selected session has no Wayfire IPC socket".to_string())?;
     let windows = ipc::read_windows(socket)?;
-    if let Some(invocation) = invocation {
-        invocation.ensure_work()?;
-    }
+    ensure_work(invocation)?;
     let ids = if options.ids.is_empty() {
         windows.iter().map(|window| window.id).collect::<Vec<_>>()
     } else {
         options.ids.clone()
     };
 
-    let desktop_index =
-        desktop::Index::read_from(&|name| selected.var(name).map(OsStr::to_os_string));
-    if let Some(invocation) = invocation {
-        invocation.ensure_work()?;
-    }
-    let process_snapshot = process::Snapshot::read();
-    if let Some(invocation) = invocation {
-        invocation.ensure_work()?;
-    }
-    let recipes = recipe::load(&recipe_directories(&selected));
-    if let Some(invocation) = invocation {
-        invocation.ensure_work()?;
-        let stdout = io::stdout();
-        let mut output = stdout.lock();
-        service::name_with_invocation(
-            &ids,
-            &windows,
-            &desktop_index,
-            &process_snapshot,
-            &recipes,
-            selected.var("DBUS_SESSION_BUS_ADDRESS"),
-            &selected.env,
-            options.explain,
-            invocation,
-            |result| {
-                to_writer(&mut output, &service::json_value(result, options.explain))
-                    .map_err(|error| format!("cannot encode window result: {error}"))?;
-                output
-                    .write_all(b"\n")
-                    .map_err(|error| format!("cannot write window result: {error}"))?;
-                output
-                    .flush()
-                    .map_err(|error| format!("cannot flush window result: {error}"))
-            },
-        )
+    // A declared name takes precedence over every recipe. Missing IDs also need no
+    // desktop entry or process tree. Mixed requests still share one metadata snapshot.
+    let requested: BTreeSet<_> = ids.iter().copied().collect();
+    let needs_metadata = windows
+        .iter()
+        .any(|window| requested.contains(&window.id) && window.declared_name().is_none());
+    let desktop_index = if needs_metadata {
+        desktop::Index::read_from(&|name| selected.var(name).map(OsStr::to_os_string))
     } else {
-        let outputs = service::name(
-            &ids,
-            &windows,
-            &desktop_index,
-            &process_snapshot,
-            &recipes,
-            selected.var("DBUS_SESSION_BUS_ADDRESS"),
-            &selected.env,
-            options.explain,
-        );
-        let stdout = io::stdout();
-        let mut output = stdout.lock();
-        for result in &outputs {
+        desktop::Index::default()
+    };
+    ensure_work(invocation)?;
+    let process_snapshot = if needs_metadata {
+        process::Snapshot::read()
+    } else {
+        process::Snapshot::default()
+    };
+    ensure_work(invocation)?;
+    let recipes = recipe::load(&recipe_directories(&selected));
+    ensure_work(invocation)?;
+    let mut output = io::stdout().lock();
+    service::name(
+        &ids,
+        &windows,
+        &desktop_index,
+        &process_snapshot,
+        &recipes,
+        selected.var("DBUS_SESSION_BUS_ADDRESS"),
+        &selected.env,
+        options.explain,
+        invocation,
+        |result| {
             to_writer(&mut output, &service::json_value(result, options.explain))
                 .map_err(|error| format!("cannot encode window result: {error}"))?;
             output
                 .write_all(b"\n")
                 .map_err(|error| format!("cannot write window result: {error}"))?;
-        }
-        Ok(outputs.iter().any(|result| result.missing))
-    }
+            if invocation.is_some() {
+                output
+                    .flush()
+                    .map_err(|error| format!("cannot flush window result: {error}"))?;
+            }
+            Ok(())
+        },
+    )
 }
 
 fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Options, String> {
