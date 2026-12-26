@@ -87,6 +87,13 @@ local binds = {}
 local handlers = {}  -- hl.on(event, fn); only HANDLED_EVENTS ever run
 local HANDLED_EVENTS = { ["window.active"] = true, ["hyprland.start"] = true }
 
+local function deliver_event(event)
+  for _, callback in ipairs(handlers[event] or {}) do
+    local ok, err = pcall(callback)
+    if not ok then log(event .. " handler failed: " .. tostring(err)) end
+  end
+end
+
 -- Startup commands the adapter's own session hooks already perform, Scottland's way: the
 -- session environment (core 05-import-environment) and the Omarchy shell (20-omarchy-shell).
 local ADAPTER_OWNED_STARTUP = {
@@ -183,7 +190,7 @@ end
 local function pass_through(id)
   if id:match(":release$") then return end  -- its press half already reached the window
   local mods, key = id:match("^(.-)%+(.+)$")
-  mods = (mods or ""):gsub(" ", " ")
+  mods = mods or ""
   for _, state in ipairs({ "down", "up" }) do
     run(dispatcher("lua", "hl.dsp.send_key_state(" .. literal({ mods = mods, key = key, state = state }) .. ")"))
   end
@@ -292,7 +299,6 @@ if arg[1] == "--print-env" then
   end
   io.write = function(...) return io.stderr:write(...) end
 end
-local write_stdout = function(...) return io.stdout:write(...) end
 
 load_config()
 
@@ -312,7 +318,7 @@ if arg[1] == "--print-env" then
       last[pair[1]] = pair[2]
     end
   end
-  for _, name in ipairs(order) do write_stdout("export ", name, "=", shell_quote(last[name]), "\n") end
+  for _, name in ipairs(order) do io.stdout:write("export ", name, "=", shell_quote(last[name]), "\n") end
   os.exit(0)
 end
 
@@ -335,19 +341,13 @@ while true do
       elseif line == "@hyprland.start" then
         -- Once per session, sent by autostart.d/45-hyprland-start (never on reload).
         starting = true
-        for _, callback in ipairs(handlers["hyprland.start"] or {}) do
-          local ok, err = pcall(callback)
-          if not ok then log("hyprland.start handler failed: " .. tostring(err)) end
-        end
+        deliver_event("hyprland.start")
         starting = false
       elseif line ~= "" then
         local bind = binds[line]
         if bind then
           -- Bring focus-dependent shortcut state up to date for the window focused now.
-          for _, callback in ipairs(handlers["window.active"] or {}) do
-            local ok, err = pcall(callback)
-            if not ok then log("window.active handler failed: " .. tostring(err)) end
-          end
+          deliver_event("window.active")
           if bind.enabled then
             run(bind.action)
           else
