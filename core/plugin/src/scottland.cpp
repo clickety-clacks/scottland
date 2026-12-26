@@ -5141,19 +5141,22 @@ class scottland_plugin_t : public wf::plugin_interface_t,
         {
             auto snapshot = model_snapshot(slice);
             auto value = snapshot.serialize();
-            if ((std::string(slice) == "notes" && force_notes) || published_slices[slice] != value)
+            auto& previous = published_slices[slice];
+            if ((std::string(slice) == "notes" && force_notes) || previous != value)
+            {
+                previous = std::move(value);
                 changed.emplace(slice, std::move(snapshot));
+            }
         }
 
         if (changed.empty()) return;
         model.version++;
         for (auto& [slice, snapshot] : changed)
         {
-            published_slices[slice] = model_snapshot(slice).serialize();
             published_versions[slice] = model.version;
             snapshot["version"] = (int64_t)model.version;
             const std::string event = slice == "desktop" ? "scottland-model#" : "scottland-" + slice + "#";
-            send_ipc_event(snapshot, event);
+            send_ipc_event(std::move(snapshot), event);
         }
     }
 
