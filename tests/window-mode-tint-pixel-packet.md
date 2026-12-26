@@ -28,8 +28,8 @@ executable and scenario assertions complement each other.
 - After compilation, run the focused tint pixel behavior check first; then run the executable
   scenario assertions and required broader unit and hint/pairing suites. Report the eight scenario
   results separately.
-- `tests/windowing-unit.sh` checks placement and decluttering constraints plus Window-mode hint
-  cycling (selection, movement, key timing and clearing) through the pure unit seams.
+- `tests/windowing-unit.sh` checks remembered placement and least-overlap placement against a reference grid.
+  `tests/pairing-unit.sh` checks hold and double-tap timing with supplied timestamps.
 - `I=tint tests/driver.sh` runs WK14/WK37/WK38 hint and tint rendering behavior plus item2's
   pairing opaque-once behavior, including the later return to configured opacity.
 - `tests/window-mode-tint-pixel-test.sh` checks tint mixing at 0/7/30/100%, stacking over windows

@@ -21,7 +21,6 @@ Scenes, each judged by the GPU dye history (goo-state samples) and by screen pix
    where it was: no feedback from the goo's own color.
 6. A real client changes once under film and the visible goo picks up its new color.
    A second change arrives after the last dye tick of a coast and must still be picked up.
-   Cooldown/reset boundaries are separately checked by goo-pickup-policy-test.cpp.
 Every scene ends at rest: no simulation steps, dye passes or watercolor ticks.
 
 Test hooks used: window-rules/configure-view places windows (setup only); some settings are
