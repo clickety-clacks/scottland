@@ -15,10 +15,10 @@ tool=$(realpath -m -- "${SCOTTLAND_WINDOW_NAME_BIN:-$PWD/build/hooks/libexec/sco
 mkdir -p "$artifacts/bin"
 ln -sfn "$tool" "$artifacts/bin/scottland-window-name"
 export SCOTTLAND_TEST_PATH=$artifacts/bin${SCOTTLAND_TEST_PATH:+:$SCOTTLAND_TEST_PATH}
-tests/headless.sh start
 cleanup() {
   cp "$SCOTTLAND_HEADLESS_DIR/wayfire.log" "$artifacts/wayfire.log" 2>/dev/null || true
   tests/headless.sh stop >/dev/null 2>&1
 }
 trap cleanup EXIT
+tests/headless.sh start
 python3 tests/window-name-test.py "$artifacts" "$tool"

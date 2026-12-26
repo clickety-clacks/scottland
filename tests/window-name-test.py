@@ -13,6 +13,7 @@ usage: window-name-test.py ARTIFACTS TOOL   (run by tests/window-name-test.sh)
 import json
 import os
 from pathlib import Path
+import shutil
 import signal
 import subprocess
 import sys
@@ -70,9 +71,10 @@ def desktop_windows():
     return ipc('scottland/desktop-model', {'slice': 'desktop'}).get('windows', [])
 
 
-def start_window(app_id, title, declared=None, title_file=None):
+def start_window(app_id, title, declared=None, title_file=None, child=None):
     """Map a window; a declared provenance name is bound through the launching process."""
-    extra = [] if title_file is None else [str(title_file)]
+    extra = [] if title_file is None and child is None else [str(title_file or '-')]
+    extra += [] if child is None else [str(child)]
     process = subprocess.Popen(
         ['tests/headless.sh', 'run', 'sh', '-c',
          'read go; exec python3 tests/window-name-app.py "$@"', 'sh', app_id, title, *extra],
@@ -236,6 +238,9 @@ try:
     check(difference(reference, resolved) < control / 10,
           'a recipe name returned through the consumer draws the reference glyphs over a '
           'different title', (difference(reference, resolved), control))
+    check(source_runs('caption', caption_window) >= 1,
+          "the caption consumer ran this checkout's tool with this session's command recipe",
+          log.read_text())
     (recipes / 'caption.toml').unlink()
     clients.pop().terminate()
 
@@ -265,7 +270,16 @@ try:
                  f'[source]\nprovider = "command"\ncommand = {command("big")}\n'
                  'output = "text"\ntimeout_ms = 20000\n')
 
+    # The process snapshot: a recipe matching an executable in the window's process tree. The
+    # tool may skip that snapshot only when every requested window has a declared name.
+    marker = artifacts / 'bin' / 'window-name-process-marker'
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(shutil.which('sleep'), marker)
+    write_recipe('process-marker', f'name = "Process matched {{title}}"\npriority = 100\n'
+                 f'{matching("Process")}process = ["window-name-process-marker"]\n')
+
     plain = start_window('org.scottland.WindowNamePlain', 'Quarterly report — WindowNamePlain')
+    processed = start_window('org.scottland.WindowNameProcess', 'Process window', child=marker)
     declared = start_window('org.scottland.WindowNameDeclared', 'Declared window title',
                             declared='  Declared\tCaption  ')
     blank = start_window('org.scottland.WindowNameBlank', 'Blank provenance title', declared='   ')
@@ -275,7 +289,7 @@ try:
     background = start_window('org.scottland.WindowNameBackground', 'Background source window')
     oversized = start_window('org.scottland.WindowNameOversized', 'Oversized source window')
     budgeted = start_window('org.scottland.WindowNameBudget', 'Budget window')
-    fixtures = [plain, declared, blank, sourced, failing, timeout, background, oversized, budgeted]
+    fixtures = [plain, processed, declared, blank, sourced, failing, timeout, background, oversized, budgeted]
 
     request = [sourced, MISSING, declared, plain, sourced, blank, failing, timeout, background,
                oversized]
@@ -349,6 +363,19 @@ try:
     check(by_mode['plain CLI'] == by_mode['budgeted CLI'],
           'both CLI modes return identical rows for the same request')
 
+    # The process snapshot is read for an undeclared window, alone or beside a declared one.
+    for mode, budget in (('plain CLI', None), ('budgeted CLI', 60000)):
+        for request, label in (([processed], 'an undeclared-only'),
+                               ([declared, processed], 'a mixed declared and undeclared')):
+            code, rows, stderr, _ = name(*request, budget_ms=budget)
+            row = rows[-1] if rows else {}
+            check(code == 0 and len(rows) == len(request) and
+                  row.get('name') == 'Process matched Process window' and
+                  row.get('recipe') == 'process-marker' and
+                  (len(rows) == 1 or rows[0] == by_mode['plain CLI'][2]),
+                  f'{mode}: {label} request matches a recipe on the window\'s process tree',
+                  (code, rows, stderr))
+
     # A request of declared windows alone, and of missing windows alone.
     for mode, budget in (('plain CLI', None), ('budgeted CLI', 60000)):
         code, rows, stderr, _ = name(declared, budget_ms=budget)
@@ -403,6 +430,13 @@ finally:
                     pass
     for process in clients:
         process.terminate()
+    marker_path = str(artifacts / 'bin' / 'window-name-process-marker')
+    for proc in Path('/proc').glob('[0-9]*'):
+        try:
+            if os.readlink(proc / 'exe') == marker_path:
+                os.kill(int(proc.name), signal.SIGKILL)
+        except OSError:
+            pass
     for process in clients:
         try:
             process.wait(timeout=5)
