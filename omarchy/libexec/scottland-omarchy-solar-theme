@@ -454,14 +454,6 @@ def wait_for_transition_change(observed_digest=None):
         os.close(fd)
 
 
-def _transition_digest():
-    try:
-        raw = transition_file.read_bytes()
-    except FileNotFoundError:
-        raw = b""
-    return hashlib.sha256(raw).hexdigest()
-
-
 def _watch_digest():
     digest = hashlib.sha256()
     for path in (transition_file, config_file, solar_file, current_theme_file):
@@ -486,12 +478,6 @@ def watch():
             run_once()
         except configparser.Error as error:
             print(f"scottland-omarchy-solar-theme: invalid theme mapping: {error}; waiting for a save", file=sys.stderr)
-            try:
-                wait_for_transition_change(observed_digest)
-            except (OSError, ValueError) as wait_error:
-                print(f"scottland-omarchy-solar-theme: watcher failed: {wait_error}; retrying in five minutes", file=sys.stderr)
-                time.sleep(300)
-            continue
         except (OSError, ValueError, subprocess.CalledProcessError) as error:
             print(f"scottland-omarchy-solar-theme: {error}; retrying in five minutes", file=sys.stderr)
             time.sleep(300)
