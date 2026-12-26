@@ -7,6 +7,7 @@ from pathlib import Path
 import socket
 import struct
 import subprocess
+import shutil
 import tempfile
 import threading
 import unittest
@@ -52,6 +53,14 @@ def endpoint(path, byte_order, exchanges):
             raise errors[0]
 
 
+def system_tools(directory, names):
+    """A PATH entry holding only these system tools, so installed helpers cannot leak in."""
+    directory.mkdir()
+    for name in names:
+        (directory / name).symlink_to(shutil.which(name))
+    return directory
+
+
 class ClipboardListTests(unittest.TestCase):
     def setUp(self):
         local = tempfile.TemporaryDirectory(prefix="slc-")
@@ -70,7 +79,7 @@ class ClipboardListTests(unittest.TestCase):
         picker = bin_dir / "scottland-list-picker"
         picker.write_text("""#!/bin/sh
 printf '%s\n' "$*" > "$FIXTURE_DIR/args"
-cat > "$FIXTURE_DIR/choices"
+if [ -z "${PICKER_SKIP_INPUT:-}" ]; then cat > "$FIXTURE_DIR/choices"; fi
 if [ -n "${PICKER_LINE:-}" ]; then sed -n "${PICKER_LINE}p" "$FIXTURE_DIR/choices"; fi
 if [ -n "${PICKER_REPLY:-}" ]; then printf '%s\n' "$PICKER_REPLY"; fi
 if [ -n "${PICKER_ERROR:-}" ]; then printf '%s\n' "$PICKER_ERROR" >&2; fi
@@ -81,6 +90,7 @@ exit "${PICKER_STATUS:-1}"
                                 XDG_RUNTIME_DIR=str(self.root), WAYLAND_DISPLAY="wayland-test",
                                 WAYFIRE_SOCKET=str(self.wayfire), FIXTURE_DIR=str(self.root))
         self.environment.pop("SCOTTLAND_HOOKS", None)
+        self.picker = picker
 
     def invoke(self, *args, input=b"", **settings):
         return subprocess.run(
@@ -104,6 +114,70 @@ exit "${PICKER_STATUS:-1}"
             labels = (self.root / "choices").read_text(encoding="utf-8").splitlines()
             self.assertEqual(len(set(labels)), len(rows))
             self.service.unlink()
+
+    def history_reply(self, texts):
+        mime = field(b"text/plain;charset=utf-8")
+        reply = b"\x00" + struct.pack(">I", len(texts))
+        for index, text in enumerate(texts, 1):
+            reply += struct.pack(">Q", index) + mime + field(text)
+        return reply
+
+    def test_history_finds_picker_on_path_then_in_hooks_and_reports_a_missing_one(self):
+        hooks = self.root / "hooks"
+        (hooks / "libexec").mkdir(parents=True)
+        fallback = hooks / "libexec/scottland-list-picker"
+        fallback.write_text('#!/bin/sh\necho hooks > "$FIXTURE_DIR/origin"\ncat >/dev/null\nexit 1\n')
+        fallback.chmod(0o755)
+        reply = self.history_reply([b"one"])
+        tools = system_tools(self.root / "tools", ["sh", "cat", "sed"])
+        settings = {"SCOTTLAND_HOOKS": str(hooks), "PATH": f"{self.root / 'bin'}:{tools}"}
+        with endpoint(self.service, ">", [(b"\x02", reply)]):
+            result = self.invoke("history", **settings)
+        self.assertEqual(result.returncode, 1)
+        self.assertTrue((self.root / "args").exists(), "PATH picker should win over hooks")
+        self.assertFalse((self.root / "origin").exists())
+        self.service.unlink()
+        self.picker.chmod(0o644)
+        with endpoint(self.service, ">", [(b"\x02", reply)]):
+            result = self.invoke("history", **settings)
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual((self.root / "origin").read_text(), "hooks\n")
+        self.service.unlink()
+        fallback.chmod(0o644)
+        with endpoint(self.service, ">", [(b"\x02", reply)]):
+            result = self.invoke("history", **settings)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(b"Permission denied", result.stderr)
+        self.service.unlink()
+        fallback.unlink()
+        with endpoint(self.service, ">", [(b"\x02", reply)]):
+            result = self.invoke("history", **settings)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(b"scottland-list-picker is not installed", result.stderr)
+
+    def test_large_history_reaches_picker_whole_and_early_picker_exit_is_reported(self):
+        texts = [f"history entry {index:05d} {'x' * 40}".encode() for index in range(5000)]
+        reply = self.history_reply(texts)
+        with endpoint(self.service, ">", [
+            (b"\x02", reply),
+            (struct.pack(">BQBQ", 6, 4321, 0, 0), b"\x00"),
+        ]):
+            result = self.invoke("history", PICKER_LINE="4321", PICKER_STATUS="0")
+        self.assertEqual((result.returncode, result.stderr), (0, b""))
+        self.assertEqual((self.root / "args").read_text(), "--prompt Search clipboard history\n")
+        self.assertEqual((self.root / "choices").read_bytes(), b"".join(text + b"\n" for text in texts))
+        self.service.unlink()
+        with endpoint(self.service, ">", [(b"\x02", reply)]):
+            result = self.invoke("history", PICKER_SKIP_INPUT="1", PICKER_STATUS="0",
+                                 PICKER_REPLY=texts[0].decode())
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(b"Broken pipe", result.stderr)
+        self.service.unlink()
+        with endpoint(self.service, ">", [(b"\x02", reply)]):
+            result = self.invoke("history", PICKER_SKIP_INPUT="1", PICKER_ERROR="picker dismissed")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(b"picker dismissed", result.stderr)
+        self.assertNotIn(b"Broken pipe", result.stderr)
 
     def test_empty_history_is_a_cancel(self):
         with endpoint(self.service, ">", [(b"\x02", b"\x00" + struct.pack(">I", 0))]):

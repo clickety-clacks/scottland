@@ -5,7 +5,7 @@ use std::io::{Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Output};
+use std::process::{Child, Command, Output, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::thread;
@@ -55,12 +55,16 @@ impl Scratch {
             r##"#!/bin/sh
 set -eu
 printf '%s\n' "$*" >>"$CALLS"
-if [ "${FAIL_GSETTINGS:-0}" = 1 ]; then
-  echo 'fixture gsettings failure' >&2
-  exit 7
-fi
+case "${FAIL_GSETTINGS:-}" in
+  detail) echo 'fixture gsettings failure' >&2; exit 7 ;;
+  silent) exit 7 ;;
+  signal) kill -TERM "$$" ;;
+esac
 if [ "$1" = monitor ]; then
   printf '%s\n' "$$" >>"${MONITOR_PIDS:-/dev/null}"
+  if [ -e "$XDG_RUNTIME_DIR/accent" ]; then
+    while [ ! -e "$XDG_RUNTIME_DIR/change-appearance" ]; do sleep 0.05; done
+  fi
   echo 'text-scaling-factor changed'
   exec sleep 120
 fi
@@ -92,7 +96,7 @@ esac
             ("busctl", "#!/bin/sh\nprintf 'u 0\\n'\n"),
             (
                 "gdbus",
-                "#!/bin/sh\nprintf 'gdbus %s\\n' \"$*\" >>\"$MONITOR_CALLS\"\nprintf '%s\\n' \"$$\" >>\"$MONITOR_PIDS\"\necho 'color-scheme changed'\nexec sleep 120\n",
+                "#!/bin/sh\nprintf 'gdbus %s\\n' \"$*\" >>\"$MONITOR_CALLS\"\nprintf '%s\\n' \"$$\" >>\"$MONITOR_PIDS\"\nexec sleep 120\n",
             ),
             (
                 "inotifywait",
@@ -123,10 +127,10 @@ esac
     }
 
     fn run(&self, args: &[&str]) -> Output {
-        self.run_with_failure(args, false)
+        self.run_with_failure(args, "")
     }
 
-    fn run_with_failure(&self, args: &[&str], fail: bool) -> Output {
+    fn run_with_failure(&self, args: &[&str], failure: &str) -> Output {
         let mut paths = vec![self.bin.clone()];
         paths.extend(std::env::split_paths(
             &std::env::var_os("PATH").unwrap_or_default(),
@@ -139,7 +143,7 @@ esac
             .env("SCOTTLAND_HOOKS", &self.hooks)
             .env("CALLS", &self.calls)
             .env("STATE_FILE", &self.state)
-            .env("FAIL_GSETTINGS", if fail { "1" } else { "0" })
+            .env("FAIL_GSETTINGS", failure)
             .output()
             .unwrap()
     }
@@ -288,11 +292,11 @@ fn launch_watcher(scratch: &Scratch) -> (Watcher, PathBuf, WaylandSocket) {
     )
 }
 
-fn wait_for_monitors(scratch: &Scratch, watcher: &mut Watcher) -> Vec<i32> {
+fn wait_for_monitors(scratch: &Scratch, watcher: &mut Watcher, count: usize) -> Vec<i32> {
     let deadline = Instant::now() + Duration::from_secs(8);
     loop {
         let pids = scratch.monitor_pids();
-        if pids.len() >= 3 {
+        if pids.len() >= count {
             return pids;
         }
         if let Some(status) = watcher.0.try_wait().unwrap() {
@@ -416,11 +420,19 @@ fn reset_unsets_the_key_so_show_returns_the_default() {
 #[test]
 fn backend_failure_is_reported_instead_of_claiming_success() {
     let scratch = Scratch::new();
-    let output = scratch.run_with_failure(&["text-size", "set", "1.25"], true);
-    assert!(!output.status.success());
-    assert!(stderr(&output).contains("gsettings set failed"));
-    assert!(stderr(&output).contains("fixture gsettings failure"));
-    assert_eq!(scratch.calls(), [format!("set {SCHEMA} {KEY} 1.25")]);
+    for (failure, detail) in [
+        ("detail", "fixture gsettings failure"),
+        ("silent", "exit status 7"),
+        ("signal", "terminated by signal"),
+    ] {
+        let output = scratch.run_with_failure(&["text-size", "set", "1.25"], failure);
+        assert_eq!(output.status.code(), Some(1));
+        assert_eq!(
+            stderr(&output),
+            format!("scottland-display: gsettings set failed: {detail}\n")
+        );
+    }
+    assert_eq!(scratch.calls(), vec![format!("set {SCHEMA} {KEY} 1.25"); 3]);
     assert!(!scratch.state.exists());
 }
 
@@ -430,6 +442,11 @@ fn unsupported_arguments_are_rejected_before_calling_gsettings() {
     let output = scratch.run(&["text-size", "set", "1.25", "extra"]);
     assert!(!output.status.success());
     assert!(stderr(&output).contains("usage: scottland-display text-size"));
+    for name in ["", "DP 1", "../DP-1", "é"] {
+        let output = scratch.run(&["brightness", "--output", name, "--no-osd"]);
+        assert_eq!(output.status.code(), Some(1));
+        assert!(stderr(&output).contains("usage: scottland-display brightness"));
+    }
     assert!(scratch.calls().is_empty());
 }
 
@@ -521,10 +538,67 @@ fn sourced_session_environment_exports_the_cursor_size_from_its_session_tool() {
 }
 
 #[test]
-fn watcher_stops_and_reaps_monitors_when_its_wayland_session_ends() {
+fn watcher_applies_events_and_reaps_monitors_when_its_wayland_session_ends() {
     let scratch = Scratch::new();
+    let theme = scratch.home.join(".config/gooarchy/current-theme");
+    fs::create_dir_all(&theme).unwrap();
+    std::os::unix::fs::symlink("fixture-theme", theme.join("dark")).unwrap();
+
+    // A session-matched signal receiver stands in for an open terminal.
+    let mut terminal = Command::new("python3")
+        .args([
+            "-c",
+            r#"
+import pathlib, signal, sys
+signal.signal(signal.SIGUSR2, lambda *_: pathlib.Path("reloaded").touch())
+pathlib.Path("/proc/self/comm").write_text("ghostty")
+print("ready", flush=True)
+sys.stdin.read()
+"#,
+        ])
+        .current_dir(&scratch.root)
+        .env("WAYLAND_DISPLAY", "wayland-0")
+        .env("XDG_RUNTIME_DIR", &scratch.root)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut ready = [0; 6];
+    terminal
+        .stdout
+        .take()
+        .unwrap()
+        .read_exact(&mut ready)
+        .unwrap();
+    assert_eq!(&ready, b"ready\n");
+    let provider_dir = scratch.hooks.join("accent.d");
+    fs::create_dir(&provider_dir).unwrap();
+    let provider = provider_dir.join("fixture");
+    fs::write(
+        &provider,
+        r##"#!/bin/sh
+if [ "$1" = "--watch-paths" ]; then echo "$XDG_RUNTIME_DIR"; else cat "$XDG_RUNTIME_DIR/accent"; fi
+"##,
+    )
+    .unwrap();
+    fs::set_permissions(&provider, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(scratch.root.join("accent"), "#334455").unwrap();
+    fs::write(
+        scratch.bin.join("inotifywait"),
+        r#"#!/bin/sh
+echo "$$" >>"$MONITOR_PIDS"
+case " $* " in
+  *" --recursive "*) trigger=change-accent; path="$XDG_RUNTIME_DIR/accent" ;;
+  *) trigger=change-theme; path="$XDG_CONFIG_HOME/gooarchy/current-theme/dark" ;;
+esac
+while [ ! -e "$XDG_RUNTIME_DIR/$trigger" ]; do sleep 0.05; done
+echo "$path"
+exec sleep 120
+"#,
+    )
+    .unwrap();
     let (mut watcher, pid_file, socket) = launch_watcher(&scratch);
-    let monitor_pids = wait_for_monitors(&scratch, &mut watcher);
+    let monitor_pids = wait_for_monitors(&scratch, &mut watcher, 4);
     assert!(pid_file.is_file());
     assert!(
         scratch
@@ -539,6 +613,41 @@ fn watcher_stops_and_reaps_monitors_when_its_wayland_session_ends() {
             .any(|call| call == "monitor org.gnome.desktop.interface color-scheme")
     );
 
+    let reload = scratch.root.join("reloaded");
+    let palette = scratch.root.join("session/wayland-0.palette.json");
+    for (event, color) in [
+        ("change-appearance", "#778899"),
+        ("change-accent", "#556677"),
+    ] {
+        fs::write(scratch.root.join("accent"), color).unwrap();
+        fs::write(scratch.root.join(event), "").unwrap();
+        let deadline = Instant::now() + Duration::from_secs(8);
+        while !fs::read_to_string(&palette)
+            .unwrap_or_default()
+            .contains(color)
+        {
+            assert!(
+                Instant::now() < deadline,
+                "{event} did not update the palette"
+            );
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!reload.exists(), "{event} reloaded the terminal");
+    }
+    fs::write(scratch.root.join("accent"), "#abcdef").unwrap();
+    fs::write(scratch.root.join("change-theme"), "").unwrap();
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while !reload.exists() {
+        assert!(
+            Instant::now() < deadline,
+            "theme event did not reload the terminal"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert!(fs::read_to_string(palette).unwrap().contains("#abcdef"));
+    drop(terminal.stdin.take());
+    assert!(terminal.wait().unwrap().success());
+
     fs::remove_file(&socket.path).unwrap();
     wait_for_watcher_cleanup(&mut watcher, &pid_file, &monitor_pids);
 }
@@ -547,7 +656,7 @@ fn watcher_stops_and_reaps_monitors_when_its_wayland_session_ends() {
 fn watcher_stops_monitors_on_headless_process_group_termination() {
     let scratch = Scratch::new();
     let (mut watcher, pid_file, _socket) = launch_watcher(&scratch);
-    let monitor_pids = wait_for_monitors(&scratch, &mut watcher);
+    let monitor_pids = wait_for_monitors(&scratch, &mut watcher, 3);
     assert!(pid_file.is_file());
     assert_eq!(unsafe { kill(-(watcher.0.id() as i32), 15) }, 0);
     wait_for_watcher_cleanup(&mut watcher, &pid_file, &monitor_pids);

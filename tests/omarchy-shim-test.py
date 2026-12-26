@@ -14,12 +14,62 @@ import os
 import shutil
 import sys
 import time
+import importlib.util
+from importlib.machinery import SourceFileLoader
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from omarchy_fixture import OMARCHY, REPO, Checks, Fixture, Session  # noqa: E402
 
 check = Checks()
+
+# Workspace-query edges a real compositor cannot be driven into on demand: two views focused at
+# the same timestamp, and no focused output. The shim's own Translator answers these from canned
+# Wayfire replies; the session journey below covers the rest of the contract with real hyprctl.
+sys.path.insert(0, str(REPO / "omarchy/libexec"))
+_loader = SourceFileLoader("hyprshim", str(REPO / "omarchy/shim/scottland-hyprshim"))
+hyprshim = importlib.util.module_from_spec(importlib.util.spec_from_loader("hyprshim", _loader))
+_loader.exec_module(hyprshim)
+
+
+class CannedWayfire:
+    def __init__(self, outputs, views, focused):
+        self.replies = {"window-rules/list-outputs": outputs, "window-rules/list-views": views,
+                        "window-rules/get-focused-output": {"info": focused}}
+
+    def call(self, method, data=None):
+        return self.replies[method]
+
+
+def canned_view(view_id, output_id, stamp, title, **extra):
+    return {"id": view_id, "output-id": output_id, "last-focus-timestamp": stamp, "title": title,
+            "role": "toplevel", "mapped": True, **extra}
+
+
+canned_outputs = [{"id": 9, "name": "OUT-B"}, {"id": 5, "name": "OUT-A"}]  # listed out of id order
+canned_views = [canned_view(13, 5, 50, "older"),
+                canned_view(11, 5, 100, "first-tied"),
+                canned_view(12, 5, 100, "second-tied", fullscreen=True),
+                canned_view(14, 5, 999, "unmapped", mapped=False),
+                canned_view(15, 5, 999, "panel", role="desktop-environment")]
+for focused, expect_active in ((None, None), ({"id": 77, "name": "GONE"}, None),
+                               ({"id": 5, "name": "OUT-A"}, 0), ({"id": 9, "name": "OUT-B"}, 1)):
+    translator = hyprshim.Translator(CannedWayfire(canned_outputs, canned_views, focused))
+    listed = translator.query("workspaces", "")
+    active = translator.query("activeworkspace", "")
+    label = focused["name"] if focused else "none"
+    check(f"fixture ({label} focused): workspaces lists every output in output-id order",
+          [(w["id"], w["name"], w["monitor"], w["monitorID"]) for w in listed]
+          == [(1, "1", "OUT-A", 0), (2, "2", "OUT-B", 1)], listed)
+    check(f"fixture ({label} focused): the first view wins a last-focus timestamp tie",
+          listed[0]["lastwindow"] == hyprshim.address(11) and listed[0]["lastwindowtitle"] == "first-tied"
+          and listed[0]["windows"] == 3 and listed[0]["hasfullscreen"] is True, listed[0])
+    check(f"fixture ({label} focused): an output without windows is an empty workspace",
+          (listed[1]["windows"], listed[1]["lastwindow"], listed[1]["lastwindowtitle"],
+           listed[1]["hasfullscreen"]) == (0, "0x0", "", False), listed[1])
+    check(f"fixture ({label} focused): activeworkspace is the focused output's workspace, else {{}}",
+          active == ({} if expect_active is None else listed[expect_active]), active)
+
 root = REPO / "build/omarchy-shim-fixture"
 marks = root / "marks"
 fixture = Fixture(
@@ -204,6 +254,149 @@ with Session(fixture, "hl-omarchy-shim") as session:
             pass
         check(f"supported `hyprctl {' '.join(args)}` still succeeds", result.returncode == 0 and valid,
               (result.returncode, result.stdout[:120]))
+
+    # O2 workspaces/activeworkspace: each output is one workspace. Real hyprctl answers are
+    # checked against Wayfire's own outputs, views, focused output and focused view.
+    def hypr_json(*args):
+        result = session.hyprctl("-j", *args)
+        try:
+            return json.loads(result.stdout)
+        except ValueError:
+            return None
+
+    def wf_outputs():
+        reply = session.ipc("window-rules/list-outputs")
+        return sorted(reply, key=lambda o: o["id"]) if isinstance(reply, list) else []
+
+    def wf_focused_output():
+        return (session.ipc("window-rules/get-focused-output").get("info") or {}).get("id")
+
+    def wf_view(title):
+        return next((v for v in views(session) if v.get("title") == title and v.get("mapped")), None)
+
+    def wf_counts():
+        toplevels = [v for v in views(session) if v.get("role") == "toplevel" and v.get("mapped")]
+        return [sum(v.get("output-id") == o["id"] for v in toplevels) for o in wf_outputs()]
+
+    def client_address(title):
+        return next((c["address"] for c in hypr_json("clients") or [] if c["title"] == title), None)
+
+    def contract(outputs):
+        """What every workspaces answer must hold: one per output, in output-id order, with
+        stable ids, and Wayfire's own window count per output."""
+        listed = hypr_json("workspaces") or []
+        return ([(w["id"], w["name"], w["monitor"], w["monitorID"]) for w in listed]
+                == [(i + 1, str(i + 1), o["name"], i) for i, o in enumerate(outputs)]
+                and [w["windows"] for w in listed] == wf_counts()), listed
+
+    def focus(title):
+        session.ipc("window-rules/focus-view", {"id": wf_view(title)["id"]})
+        return session.wait(lambda: ((session.ipc("window-rules/get-focused-view").get("info") or {})
+                                     .get("title") == title))[0]
+
+    first_output = wf_outputs()[0]
+    session.ipc("wayfire/create-headless-output", {"width": 1280, "height": 720})
+    ok, outputs = session.wait(lambda: len(wf_outputs()) == 2 and wf_outputs())
+    check("a second output appears", ok, outputs)
+    second = next(o for o in outputs if o["id"] != first_output["id"])
+    first_index = [o["id"] for o in outputs].index(first_output["id"])
+    second_index = 1 - first_index
+    ok, listed = session.wait(lambda: contract(outputs)[0] and contract(outputs)[1])
+    check("workspaces lists both outputs as workspaces 1 and 2 in output order", ok, listed)
+    empty = listed[second_index] if ok else {}
+    check("the new output is an empty workspace",
+          (empty.get("windows"), empty.get("lastwindow"), empty.get("lastwindowtitle"),
+           empty.get("hasfullscreen")) == (0, "0x0", "", False), empty)
+
+    pids = [session.spawn(f"foot --title={title} sleep 120") for title in ("ws-alpha", "ws-bravo")]
+    ok, _ = session.wait(lambda: wf_view("ws-alpha") and wf_view("ws-bravo"))
+    for title, x in (("ws-alpha", 150), ("ws-bravo", 700)):
+        session.ipc("window-rules/configure-view", {
+            "id": wf_view(title)["id"], "output_id": first_output["id"],
+            "geometry": {"x": x, "y": 200, "width": 500, "height": 350}})
+    session.wait(lambda: all((wf_view(t) or {}).get("output-id") == first_output["id"]
+                             for t in ("ws-alpha", "ws-bravo")))
+    pids.append(session.spawn("foot --title=ws-charlie sleep 120"))
+    ok, charlie = session.wait(lambda: wf_view("ws-charlie"))
+    session.ipc("window-rules/configure-view", {
+        "id": charlie["id"], "output_id": second["id"],
+        "geometry": {"x": 200, "y": 150, "width": 600, "height": 400}})
+    ok, charlie = session.wait(lambda: (lambda v: v if v and v.get("output-id") == second["id"]
+                                        else None)(wf_view("ws-charlie")))
+    check("three windows map, one moved to the second output", ok and wf_view("ws-alpha")
+          and wf_view("ws-bravo"), [(v.get("title"), v.get("output-id")) for v in views(session)])
+
+    focus("ws-alpha")
+    check("Wayfire focuses ws-bravo", focus("ws-bravo"))
+    ok, listed = session.wait(lambda: contract(outputs)[0] and contract(outputs)[1])
+    here = listed[first_index] if ok else {}
+    check("the first workspace's last window is the most recently focused one (ws-bravo)",
+          here.get("lastwindowtitle") == "ws-bravo" and here.get("lastwindow") == client_address("ws-bravo")
+          and here.get("hasfullscreen") is False, here)
+    check("the second workspace's last window is its only window (ws-charlie)",
+          listed[second_index]["lastwindowtitle"] == "ws-charlie" if ok else False, listed)
+    active = hypr_json("activeworkspace")
+    check("activeworkspace is the focused output's workspace",
+          wf_focused_output() == first_output["id"] and active == listed[first_index], active)
+
+    check("Wayfire focuses ws-charlie", focus("ws-charlie"))
+    ok, active = session.wait(lambda: (lambda a: a if a and a.get("monitor") == second["name"] else None)(
+        hypr_json("activeworkspace")))
+    check("focus moving to the second output moves activeworkspace with it",
+          ok and wf_focused_output() == second["id"] and active["id"] == second_index + 1
+          and active["lastwindowtitle"] == "ws-charlie" and active["windows"] == 1
+          and active["lastwindow"] == client_address("ws-charlie"), (wf_focused_output(), active))
+    ok, listed = contract(outputs)
+    check("...and the first workspace still reports ws-bravo as its last window",
+          ok and listed[first_index]["lastwindowtitle"] == "ws-bravo", listed)
+
+    check("Wayfire focuses ws-alpha", focus("ws-alpha"))
+    ok, active = session.wait(lambda: (lambda a: a if a and a.get("monitor") == first_output["name"]
+                                       else None)(hypr_json("activeworkspace")))
+    ok2, listed = contract(outputs)
+    check("focus back on the first output: activeworkspace follows, ws-alpha is its last window",
+          ok and ok2 and active == listed[first_index] and active["lastwindowtitle"] == "ws-alpha",
+          (active, listed))
+    check("clients place each window on its output's workspace, with Wayfire's geometry",
+          all(next((c for c in hypr_json("clients") or [] if c["title"] == t), {}).get("workspace", {})
+              .get("id") == index + 1
+              and next(c for c in hypr_json("clients") if c["title"] == t)["at"]
+              == [int(wf_view(t)["geometry"]["x"]), int(wf_view(t)["geometry"]["y"])]
+              and next(c for c in hypr_json("clients") if c["title"] == t)["size"]
+              == [int(wf_view(t)["geometry"]["width"]), int(wf_view(t)["geometry"]["height"])]
+              for t, index in (("ws-alpha", first_index), ("ws-bravo", first_index),
+                               ("ws-charlie", second_index))),
+          [(c["title"], c["workspace"], c["at"], c["size"]) for c in hypr_json("clients") or []])
+    monitors = {m["name"]: m for m in hypr_json("monitors") or []}
+    check("each workspace's monitor reports that output's Wayfire geometry",
+          all((monitors.get(o["name"], {}).get("x"), monitors.get(o["name"], {}).get("y"),
+               monitors.get(o["name"], {}).get("activeWorkspace", {}).get("id"))
+              == (int(o["geometry"]["x"]), int(o["geometry"]["y"]), i + 1)
+              for i, o in enumerate(wf_outputs())), (monitors, wf_outputs()))
+
+    session.ipc("wm-actions/set-fullscreen", {"view_id": charlie["id"], "state": True})
+    ok, _ = session.wait(lambda: (wf_view("ws-charlie") or {}).get("fullscreen"))
+    ok2, listed = session.wait(lambda: (lambda c: c[0] and c[1][second_index]["hasfullscreen"] and c[1])(
+        contract(outputs)))
+    check("a fullscreen window marks only its own workspace hasfullscreen",
+          ok and ok2 and listed[first_index]["hasfullscreen"] is False, listed)
+    focus("ws-charlie")
+    active = hypr_json("activeworkspace") or {}
+    check("activeworkspace on that output reports hasfullscreen",
+          active.get("monitor") == second["name"] and active.get("hasfullscreen") is True, active)
+    session.ipc("wm-actions/set-fullscreen", {"view_id": charlie["id"], "state": False})
+    ok, active = session.wait(lambda: (lambda a: a if a and a.get("hasfullscreen") is False else None)(
+        hypr_json("activeworkspace")))
+    check("leaving fullscreen clears hasfullscreen", ok, active)
+
+    session.terminate(*pids)
+    session.ipc("wayfire/destroy-headless-output", {"output": second["name"]})
+    ok, listed = session.wait(lambda: len(wf_outputs()) == 1 and contract(wf_outputs())[0]
+                              and contract(wf_outputs())[1])
+    check("with the second output gone, workspaces lists only the remaining output", ok, listed)
+    active = hypr_json("activeworkspace") or {}
+    check("...and activeworkspace is that output's workspace",
+          ok and active == listed[0] and active.get("monitor") == first_output["name"], active)
 
     # The Lua host: an unsupported call at load time didn't stop later bindings; at run time a
     # shortcut sees unsupported calls and refused dispatches fail, and supported ones succeed.
