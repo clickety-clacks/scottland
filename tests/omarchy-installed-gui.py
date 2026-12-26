@@ -319,6 +319,14 @@ def main():
                                 "cat ~/flavorings/terminal-error.txt", check=False)
                         with contextlib.suppress(Exception):
                             machine.shot("Flavorings-failure")
+                    # The Flavorings owner's own receipt, beside the shared one.
+                    outcome = report["results"]["Flavorings"]
+                    pilot = {"flavorings": args.flavorings_revision, "status": outcome["status"],
+                             "inputs": outcome.get("observations", {}).get("inputs"),
+                             "screenshots": {f.name: release.digest(f) for f in sorted(out.glob("Flavorings-*.png"))}}
+                    if "error" in outcome:
+                        pilot["error"] = outcome["error"]
+                    (out / "pilot.json").write_text(json.dumps(pilot, indent=2) + "\n")
             finally:
                 machine.stop()
     except Exception as err:
