@@ -4,6 +4,8 @@
 File publications stand in for Omarchy theme selection; no compositor, user
 configuration, installed theme setter or timer is exercised by these fixtures.
 """
+from contextlib import redirect_stderr
+import io
 import importlib.util
 from importlib.machinery import SourceFileLoader
 import json
@@ -11,6 +13,7 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -273,6 +276,91 @@ class ThemeMemory(unittest.TestCase):
                 self.adapter.watch()
         self.assertEqual(self.memory()["choices"], {"dark": "watch-selected-dark"})
         self.assertEqual(self.calls, [])
+
+    def test_watch_recovers_when_invalid_mapping_is_saved(self):
+        self.event("light", "sunrise")
+        mapping = self.adapter.config_file
+        mapping.write_text("broken mapping")
+        setter = self.root / "omarchy-bin" / "omarchy"
+        setter.parent.mkdir()
+        setter.write_text('#!/bin/sh\nprintf "%s\\n" "$@" >> "$HOME/commands"\n')
+        setter.chmod(0o755)
+        commands = self.root / "commands"
+        log = self.root / "watch.log"
+
+        def wait_until(predicate):
+            deadline = time.monotonic() + 5
+            while not predicate():
+                self.assertIsNone(process.poll(), log.read_text())
+                self.assertLess(time.monotonic(), deadline, log.read_text())
+                time.sleep(0.02)
+
+        with log.open("w") as output:
+            process = subprocess.Popen([str(SOURCE)], stderr=output,
+                                       env={**os.environ, "PATH": f"{setter.parent}:{os.environ['PATH']}"})
+            try:
+                wait_until(lambda: "waiting for a save" in log.read_text())
+                self.assertFalse(commands.exists())
+                corrected = mapping.with_suffix(".new")
+                corrected.write_text("[themes]\nday=Morning\nnight=Evening\n")
+                corrected.replace(mapping)
+                wait_until(lambda: self.adapter.read_transition()["consumer_ack"] == "sunrise")
+                self.event("dark", "sunset")
+                wait_until(lambda: self.adapter.read_transition()["consumer_ack"] == "sunset")
+                self.assertEqual(commands.read_text().splitlines(),
+                                 ["theme", "set", "Morning", "theme", "set", "Evening"])
+                self.assertEqual(log.read_text().count("waiting for a save"), 1)
+            finally:
+                process.terminate()
+                process.wait(timeout=5)
+
+    def test_watch_reports_read_failure_and_resumes_after_backoff(self):
+        self.event("light", "sunrise")
+        self.adapter.config_file.write_text("broken mapping")
+
+        def correct_mapping(delay):
+            self.assertEqual(delay, 300)
+            self.assertEqual(self.calls, [])
+            self.adapter.config_file.write_text("[themes]\nday=Morning\n")
+
+        class Recovered(Exception):
+            pass
+
+        errors = io.StringIO()
+        with redirect_stderr(errors), \
+             patch.object(self.adapter, "wait_for_transition_change",
+                          side_effect=[OSError("fixture read error"), Recovered()]), \
+             patch.object(self.adapter.time, "sleep", side_effect=correct_mapping) as sleep, \
+             patch.object(self.adapter.subprocess, "run", side_effect=self.setter):
+            with self.assertRaises(Recovered):
+                self.adapter.watch()
+        sleep.assert_called_once_with(300)
+        self.assertIn("waiting for a save", errors.getvalue())
+        self.assertIn("watcher failed: fixture read error; retrying in five minutes", errors.getvalue())
+        self.assertEqual(self.calls, ["Morning"])
+        self.assertEqual(self.adapter.read_transition()["consumer_ack"], "sunrise")
+
+    def test_watch_retries_failed_theme_command(self):
+        self.event("light", "sunrise")
+        attempts = []
+
+        def setter(argv, **kwargs):
+            attempts.append(argv)
+            if len(attempts) == 1:
+                raise subprocess.CalledProcessError(1, argv)
+            return self.setter(argv, **kwargs)
+
+        class Applied(Exception):
+            pass
+
+        with patch.object(self.adapter.subprocess, "run", side_effect=setter), \
+             patch.object(self.adapter.time, "sleep") as sleep, \
+             patch.object(self.adapter, "wait_for_transition_change", side_effect=Applied):
+            with self.assertRaises(Applied):
+                self.adapter.watch()
+        sleep.assert_called_once_with(300)
+        self.assertEqual(attempts, [["omarchy", "theme", "set", "watercolor-dream-light"]] * 2)
+        self.assertEqual(self.adapter.read_transition()["consumer_ack"], "sunrise")
 
     def image(self, relative):
         path = self.root/relative

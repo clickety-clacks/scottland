@@ -281,7 +281,7 @@ jobs:
               mkdir -m 700 -p "$XDG_RUNTIME_DIR"
               git rev-parse HEAD
               mkdir -p build/osd-foundation-smoke
-              if make test-hooks; then
+              if tests/journeys/run setup; then
                 printf "PASS\\tmake test-hooks exited 0 (includes the Meson plugin build)\\n" >build/osd-foundation-smoke/hooks-build.outcome
               else
                 status=$?
@@ -290,7 +290,7 @@ jobs:
               fi
               clipboard_log="$PWD/build/clipboard-paste-fallback-console.log"
               if timeout --signal=TERM --kill-after=30s 6m \
-                tests/clipboard-paste-fallback-test.sh >"$clipboard_log" 2>&1; then
+                tests/journeys/run clipboard >"$clipboard_log" 2>&1; then
                 cat "$clipboard_log"
               else
                 test_status=$?

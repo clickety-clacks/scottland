@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -44,6 +45,10 @@ esac
 """,
             "scottland-list-picker": """#!/bin/sh
 printf '%s\n' "$*" >> "$EMOJI_TEST_DIR/calls"
+case "${EMOJI_TEST_PICK:-first}" in
+  early) echo 'picked before reading'; exit 0 ;;
+  fail) echo 'picker surface failed' >&2; exit 3 ;;
+esac
 cat > "$EMOJI_TEST_DIR/choices"
 case "${EMOJI_TEST_PICK:-first}" in
   cancel) exit 1 ;;
@@ -52,10 +57,19 @@ case "${EMOJI_TEST_PICK:-first}" in
 esac
 """,
         }
+        self.hooks = self.scratch / "hooks"
+        (self.hooks / "libexec").mkdir(parents=True)
+        (self.hooks / "emoji").symlink_to(ROOT / "core/emoji")
         for name, body in commands.items():
             command = bin_dir / name
             command.write_text(body, encoding="utf-8")
             command.chmod(0o755)
+            fallback = self.hooks / "libexec" / name
+            fallback.write_text(body.replace(
+                "#!/bin/sh\n", "#!/bin/sh\nprintf 'hooks %s\\n' \"${0##*/}\" >> \"$EMOJI_TEST_DIR/origin\"\n", 1,
+            ), encoding="utf-8")
+            fallback.chmod(0o755)
+        self.bin = bin_dir
 
     def run_emoji(self, *args, **settings):
         return subprocess.run(
@@ -98,6 +112,53 @@ esac
         result = self.run_emoji(EMOJI_TEST_NO_TARGET="1")
         self.assertEqual(result.returncode, 2)
         self.assertEqual(self.calls(), ["focused-target"])
+
+    def test_helpers_come_from_path_then_hooks_and_a_missing_one_is_named(self):
+        tools = self.scratch / "tools"
+        tools.mkdir()
+        for name in ["sh", "cat", "head"]:
+            (tools / name).symlink_to(shutil.which(name))
+        settings = {"PATH": f"{self.bin}:{tools}", "SCOTTLAND_HOOKS": str(self.hooks)}
+        origin = self.scratch / "origin"
+        picker, clipboard = self.bin / "scottland-list-picker", self.bin / "scottland-clipboard"
+        for step, (unusable, expected) in enumerate([
+            ([], []),
+            ([picker], ["hooks scottland-list-picker"]),
+            ([picker, clipboard], ["hooks scottland-clipboard", "hooks scottland-clipboard",
+                                   "hooks scottland-list-picker", "hooks scottland-clipboard"]),
+        ]):
+            with self.subTest(step=step):
+                for command in unusable:
+                    command.chmod(0o644)
+                origin.unlink(missing_ok=True)
+                (self.scratch / "calls").unlink(missing_ok=True)
+                result = self.run_emoji(**settings)
+                self.assertEqual((result.returncode, result.stderr), (0, ""))
+                self.assertEqual(self.calls()[2:], ["--prompt Choose an emoji", "type-text --snapshot 9 --target 42"])
+                shown = origin.read_text().splitlines() if origin.exists() else []
+                self.assertEqual(shown, expected)
+        (self.scratch / "calls").unlink()
+        (self.hooks / "libexec/scottland-list-picker").unlink()
+        result = self.run_emoji(**settings)
+        self.assertEqual((result.returncode, result.stderr),
+                         (2, "scottland-emoji: scottland-list-picker is not installed\n"))
+        picker.chmod(0o755)
+        (self.hooks / "libexec/scottland-clipboard").unlink()
+        result = self.run_emoji(**settings)
+        self.assertEqual((result.returncode, result.stderr),
+                         (2, "scottland-emoji: scottland-clipboard is not installed\n"))
+        self.assertFalse((self.scratch / "calls").exists())
+
+    def test_picker_leaving_before_reading_the_catalogue(self):
+        result = self.run_emoji(EMOJI_TEST_PICK="early")
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("Broken pipe", result.stderr)
+        self.assertEqual(self.calls(), ["focused-target", "snapshot", "--prompt Choose an emoji", "release 9"])
+        self.assertFalse((self.scratch / "delivered").exists())
+        (self.scratch / "calls").unlink()
+        result = self.run_emoji(EMOJI_TEST_PICK="fail")
+        self.assertEqual((result.returncode, result.stderr), (3, "picker surface failed\n"))
+        self.assertEqual(self.calls()[-1], "release 9")
 
     def test_offline_generator_recreates_the_shipped_list(self):
         output = self.scratch / "generated.tsv"
