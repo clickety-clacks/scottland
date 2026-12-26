@@ -76,9 +76,10 @@ run_mode() {
   fi
   started=1
   tests/headless.sh start
+  mkdir -m 700 -- "$artifacts/$mode"
   local console="$artifacts/$mode.log"
   if ! tests/headless.sh run python3 -u tests/clipboard-paste-fallback-headless.py \
-    "$mode" "$artifacts" "$artifacts/clipboard-paste-target" >"$console" 2>&1; then
+    "$mode" "$artifacts/$mode" "$artifacts/clipboard-paste-target" >"$console" 2>&1; then
     cat "$console"
     return 1
   fi
@@ -97,4 +98,4 @@ run_mode() {
 
 run_mode default
 run_mode fallback
-printf 'PASS GTK text and emoji plus Foot text in default and fallback sessions\n'
+printf 'PASS GTK and Foot paste, live layout change and held-modifier input\n'

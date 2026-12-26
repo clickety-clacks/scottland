@@ -4,6 +4,7 @@
 import json
 import os
 from pathlib import Path
+import re
 import signal
 import socket
 import struct
@@ -23,7 +24,7 @@ SERVICE = REPO / "build/scottland-clipboardd"
 HOOKS = REPO / "build/hooks"
 ENV = os.environ.copy()
 ENV["SCOTTLAND_HOOKS"] = str(HOOKS)
-ENV["PATH"] = f"{ART / 'test-bin'}:{HOOKS / 'libexec'}:{ENV.get('PATH', '/usr/bin:/bin')}"
+ENV["PATH"] = f"{ART.parent / 'test-bin'}:{HOOKS / 'libexec'}:{ENV.get('PATH', '/usr/bin:/bin')}"
 RESULTS = []
 CHILDREN = []
 
@@ -94,11 +95,11 @@ def stop_owned(process, identity):
         process.wait(timeout=3)
 
 
-def launch(label, argv, identity):
+def launch(label, argv, identity, env=ENV):
     stdout = (ART / f"{label}.stdout").open("wb")
     stderr = (ART / f"{label}.stderr").open("wb")
     process = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=stdout, stderr=stderr,
-                               env=ENV, start_new_session=True)
+                               env=env, start_new_session=True)
     CHILDREN.append((process, identity, stdout, stderr))
     # The child can be visible in /proc before exec has published its command line.
     deadline = time.monotonic() + 2
@@ -173,21 +174,20 @@ def run_paste(label, argv, payload, expected):
     check(label + " paste command", result.returncode == 0,
           f"status={result.returncode} stdout-bytes={len(result.stdout)} "
           f"stderr={result.stderr.decode('utf-8', 'replace').strip()[:180]}")
-    result_path = expected[0]
-    expected_bytes = expected[1]
+    observe(label + " observed pasted bytes", *expected)
+
+
+def observe(label, result_path, expected_bytes):
     deadline = time.monotonic() + 8
     while time.monotonic() < deadline:
         if result_path.is_file():
             observed = result_path.read_bytes()
             if observed == expected_bytes:
-                check(label + " observed pasted bytes", True,
-                      f"bytes={len(observed)} mode={MODE}")
+                check(label, True, f"client={observed!r}")
                 return
-            if len(observed) >= len(expected_bytes):
-                break
         time.sleep(0.05)
     observed = result_path.read_bytes() if result_path.exists() else b""
-    check(label + " observed pasted bytes", False,
+    check(label, False,
           f"expected={expected_bytes!r} observed={observed!r} mode={MODE}")
 
 
@@ -219,10 +219,93 @@ def foot_case(label, payload):
         stop_owned(process, "foot")
 
 
+def key(name, down):
+    ipc("stipc/feed_key", {"key": "KEY_" + name, "state": down})
+
+
+def tap(name):
+    try:
+        key(name, True)
+    finally:
+        key(name, False)
+
+
+def service_keymaps():
+    trace = (ART / "clipboard-service.stderr").read_text(errors="replace")
+    return re.findall(r"zwp_virtual_keyboard_v1[@#](\d+)\.keymap\(", trace)
+
+
+def live_layout_case(client, service):
+    label = "live-layout-" + client
+    ready, result = (ART / f"{label}.{suffix}" for suffix in ("ready", "result"))
+    gtk = client == "gtk"
+    if gtk:
+        app_id = "org.scottland.test.livepaste"
+        argv = [str(APP), app_id, str(ready), str(result)]
+        modifier = "LEFTCTRL"
+    else:
+        app_id = "foot"
+        argv = ["foot", "--app-id", app_id, "python3", "-u", str(FOOT_TARGET),
+                str(ready), str(result), "--raw"]
+        modifier = "LEFTSHIFT"
+
+    process = launch(label, argv, argv[0])
+    try:
+        wait_for_file(ready, label, process, argv[0])
+        wait_for_focus(app_id, process, argv[0])
+        ipc("wayfire/set-config-options", {"input/xkb_layout": "us"})
+        tap("Y")
+        observe(label + " US key", result, b"y")
+
+        initial = service_keymaps()
+        ipc("wayfire/set-config-options", {"input/xkb_layout": "de"})
+        tap("Y")
+        observe(label + " German key", result, b"yz")
+        # The daemon's Wayland transport distinguishes an updated live virtual
+        # keyboard from one recreated after the switch. Text is checked at the client.
+        deadline = time.monotonic() + 8
+        while len(maps := service_keymaps()) <= len(initial) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        check(label + " keymap relayed on existing keyboard",
+              initial and len(maps) > len(initial) and len(set(maps)) == 1,
+              f"keyboard IDs before={initial} after={maps}")
+
+        payload = b" paste proof"
+        try:
+            key(modifier, True)
+            # Make the hold observable before asking the clipboard service to paste.
+            if gtk:
+                tap("BACKSPACE")  # Ctrl+Backspace deletes the word "yz".
+                observe(label + " Control held", result, b"")
+                prefix = b""
+            else:
+                tap("Y")
+                prefix = b"yzZ"
+                observe(label + " Shift held", result, prefix)
+            run_paste(label, [str(CLIPBOARD), "copy-text"], payload, (result, prefix + payload))
+            if gtk:
+                tap("BACKSPACE")
+                held = b" paste "
+            else:
+                tap("Y")
+                held = prefix + payload + b"Z"
+            observe(label + " input while still held", result, held)
+        finally:
+            key(modifier, False)
+        tap("Y")
+        observe(label + " input after release", result, held + b"z")
+        trace = (ART / "clipboard-service.stderr").read_text(errors="replace")
+        check(label + " single service and virtual keyboard",
+              verify_process(service, str(SERVICE)) and trace.count(".create_virtual_keyboard(") == 1)
+    finally:
+        stop_owned(process, argv[0])
+
+
 def main():
     if MODE not in ("default", "fallback"):
         raise ValueError("mode must be default or fallback")
-    service = launch("clipboard-service", [str(SERVICE)], str(SERVICE))
+    service_env = dict(ENV, WAYLAND_DEBUG="client") if MODE == "fallback" else ENV
+    service = launch("clipboard-service", [str(SERVICE)], str(SERVICE), service_env)
     wait_for_service(service, str(SERVICE))
     check("private clipboard service responds", True, f"pid={service.pid}")
 
@@ -236,6 +319,14 @@ def main():
     gtk_case("gtk-emoji", "org.scottland.test.pasteemoji",
              b"unused-clipboard", "😀".encode("utf-8"), [str(EMOJI)])
     foot_case("foot-text", b"foot-paste-proof\n")
+
+    if MODE == "fallback":
+        for client in ("gtk", "foot"):
+            try:
+                live_layout_case(client, service)
+            except (AssertionError, RuntimeError, OSError, subprocess.SubprocessError) as error:
+                RESULTS.append({"name": "live-layout-" + client, "passed": False, "detail": str(error)})
+                print(f"FAIL live-layout-{client}: {error}", flush=True)
 
     (ART / f"{MODE}-results.json").write_text(json.dumps(RESULTS, indent=2) + "\n",
                                                encoding="utf-8")
