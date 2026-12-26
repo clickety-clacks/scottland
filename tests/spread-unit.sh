@@ -1,5 +1,5 @@
 #!/bin/bash
-# Spread solver unit suite: fixtures, fuzzed invariants, determinism, slices, timing (no compositor).
+# Spread solver unit suite: geometry, admission, slices and cancellation; --bench adds timing (no compositor).
 #   tests/spread-unit.sh [--gather-only|--bench]
 set -euo pipefail
 cd "$(dirname -- "$0")/.."
