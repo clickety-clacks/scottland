@@ -534,8 +534,11 @@ try:
           any(not s["sleeping"] and s["wave_energy"] > bound for s in trace))
     check("sleep follows a wave energy reading within the sleep bound",
           trace[-1]["sleeping"] and trace[-1]["wave_energy"] <= bound)
-    check("every energy reading is the larger of its wave and dye readings",
-          all(abs(s["energy"] - max(s["wave_energy"], s["dye_energy"])) <= 1/255 + 1e-6 for s in trace))
+    # A wake sets the total to 1 until the next readback (goo.cpp); judge fresh readbacks only.
+    fresh = [s for i, s in enumerate(trace) if i > 0 and
+             (s["wave_energy"], s["dye_energy"]) != (trace[i-1]["wave_energy"], trace[i-1]["dye_energy"])]
+    check("every fresh energy readback is the larger of its wave and dye readings",
+          len(fresh) >= 2 and all(abs(s["energy"] - max(s["wave_energy"], s["dye_energy"])) <= 1/255 + 1e-6 for s in fresh))
     check("GPU simulation reaches sleep", state["sleeping"])
     steps = state["steps"]; time.sleep(1)
     check("sleep stops simulation steps", ipc("scottland/goo-state")["screens"][0]["steps"] == steps)

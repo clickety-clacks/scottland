@@ -331,7 +331,7 @@ try:
 
     # 2b. Pickup balance (product owner, 2026-10-05: "just give me a slider"), through its Settings row:
     #     lower favors the window's own color, higher the picked-up color, live; Defaults puts
-    #     back 0.45 and Cancel the opening values, and the dye follows.
+    #     back the shipped default and Cancel the opening values, and the dye follows.
     panel, layout = open_panel()
     set_row(panel, 'goo_pickup_balance', .1)
     low = wait_option('goo_pickup_balance', lambda v: v < .2, 'the Pickup balance row')
@@ -351,8 +351,9 @@ try:
     check('on screen the band changes between them', norm(sub(px_low, px_high)) > 20, record['balance'])
     q = snapshot(panel); x0, y0 = origin(q)
     click(x0 + 86, y0 + q['panel']['height'] - 56); pointer(5, 5)   # Defaults
-    check('Defaults puts Pickup balance back at 0.45', abs(wait_option('goo_pickup_balance', lambda v: abs(v - .45) < .001,
-          'Defaults') - .45) < .001)
+    # The shipped default (core/config/scottland.ini, Settings row initial) is 0.5 since 02ecb346.
+    check('Defaults puts Pickup balance back at the shipped 0.5', abs(wait_option('goo_pickup_balance', lambda v: abs(v - .5) < .001,
+          'Defaults') - .5) < .001)
     tap('KEY_ESC')                                  # Cancel: the opening values
     wait_until(lambda: panel.poll() is not None, 'Cancel closed Settings')
     back = wait_option('goo_pickup_balance', lambda v: abs(v - .45) < .001, 'Cancel')
