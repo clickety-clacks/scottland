@@ -1,0 +1,91 @@
+name: E2E PR 363 baseline compositor shard 1 (temporary)
+
+# Temporary evidence workflow, not for merge. It runs compositor shard 1 of 4 on the exact
+# pre-change base commit, using that commit's own unchanged .github/scripts/compositor-rows.sh,
+# for comparison with the same shard on PR 363's merge source.
+on:
+  push:
+    branches:
+      - e2e/pr363-baseline-shard1-hosted
+
+permissions:
+  contents: read
+
+env:
+  PRODUCT: cf6b12d005963993f336b85c155aefafdd16fd2c
+  BASE_REF: archlinux@sha256:754e5935939a70ad97ee24578ecab61bd0d04575d9d6ad0a4063bda57c825d36
+
+jobs:
+  compositor_rows:
+    name: baseline compositor rows (shard 1)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 210
+    steps:
+      - name: Check out base commit
+        id: checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ env.PRODUCT }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Confirm product identity
+        run: |
+          test "$(git rev-parse HEAD)" = "$PRODUCT"
+          test "$(git rev-parse 'HEAD^{tree}')" = 76ab2b8b1ce8ee5c790050cb7e7558ddf75b2bd0
+          git status --porcelain | wc -l
+
+      - name: Prepare compositor environment
+        run: |
+          printf 'Hosted machine image: %s %s\n' "$ImageOS" "$ImageVersion"
+          docker pull "$BASE_REF"
+          printf 'SCOTTLAND_BASE_IMAGE_DIGEST=%s\n' "$BASE_REF" >> "$GITHUB_ENV"
+          docker build \
+            --build-arg CI_UID="$(id -u)" \
+            --build-arg BASE_REF="$BASE_REF" \
+            --tag scottland-checks:compositor - <<'DOCKERFILE'
+          ARG BASE_REF
+          FROM ${BASE_REF}
+          ARG CI_UID
+          RUN pacman -Syu --noconfirm --needed \
+                archlinux-keyring bubblewrap dbus foot gdk-pixbuf2 git glm grim gtk4 gtk4-layer-shell hyprland imagemagick inotify-tools jq \
+                libglvnd libinput libxkbcommon lua mesa meson ninja pkgconf python python-cairo python-dbus python-gobject \
+                quickshell rust shadow vulkan-headers wayfire wayland wayland-protocols wf-recorder wlroots0.20 cairo \
+            && useradd --uid "$CI_UID" --gid 0 --create-home ci \
+            && install -d -m 0700 -o ci -g 0 "/run/user/$CI_UID"
+          DOCKERFILE
+          printf 'Container base image: %s\n' "$BASE_REF"
+          printf 'Prepared container image: %s\n' "$(docker image inspect scottland-checks:compositor --format '{{.Id}}')"
+
+      - name: Run compositor rows
+        if: ${{ always() && steps.checkout.outcome == 'success' }}
+        env:
+          SCOTTLAND_HARNESS_HEAD: ${{ env.PRODUCT }}
+          SCOTTLAND_PRODUCT_SOURCE: ${{ env.PRODUCT }}
+          SCOTTLAND_PRODUCT_TREE: ''
+          SCOTTLAND_PINNED_EVIDENCE: 'false'
+        run: |
+          if ! sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0; then
+            echo 'Could not enable user namespaces; the compositor preflight will report availability' >&2
+          fi
+          bash .github/scripts/compositor-rows.sh 1 4
+
+      - name: Teardown check
+        if: always()
+        run: |
+          docker ps -a --format '{{.Names}} {{.Status}}'
+          git status --porcelain | grep -v '^?? build/' || true
+
+      - name: Upload compositor row evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: baseline-compositor-rows-merge-1-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            build/compositor-rows/shard-1/identity.txt
+            build/compositor-rows/shard-1/harness-diff.txt
+            build/compositor-rows/shard-1/preflight.log
+            build/compositor-rows/shard-1/preflight/goo-state.json
+            build/compositor-rows/shard-1/rows.tsv
+            build/compositor-rows/shard-1/logs/*.log
+          if-no-files-found: error
