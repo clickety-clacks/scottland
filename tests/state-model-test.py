@@ -24,6 +24,8 @@ trace = []
 passes = 0
 artifacts = Path(os.environ["XDG_RUNTIME_DIR"]) / "scottland-model-artifacts"
 artifacts.mkdir(exist_ok=True)
+# headless.sh exports the session directory; isolated runs keep it outside XDG_RUNTIME_DIR.
+session_dir = Path(os.environ.get("SCOTTLAND_SESSION_DIR") or Path(os.environ["XDG_RUNTIME_DIR"]) / "scottland")
 
 
 class Ipc:
@@ -197,8 +199,7 @@ while True:
 
 def reload_plugin():
     global ipc
-    runtime = Path(os.environ["XDG_RUNTIME_DIR"]) / "scottland"
-    mark = runtime / (os.environ["WAYLAND_DISPLAY"] + ".reloading")
+    mark = session_dir / (os.environ["WAYLAND_DISPLAY"] + ".reloading")
     fresh = Path(work.name) / f"libscottland-{time.monotonic_ns()}.so"
     shutil.copyfile("build/libscottland.so", fresh)
     plugins = ipc.call("wayfire/get-config-option", {"option": "core/plugins"})["value"]
@@ -336,6 +337,54 @@ try:
         ipc.call("scottland/attention", {"window": a, "source": source, "attention": True})
     audit("two background attention sources")
 
+    # One publication can change several slices. A connection watching every slice event sees
+    # each changed slice once, under one shared version, in the publisher's slice order, and
+    # each delivered slice equals the direct snapshot. Unchanged slices stay silent, and a
+    # forced same-text notes publication does not make notes look changed afterwards.
+    slice_of = {"scottland-attention#": "attention", "scottland-model#": "desktop",
+                "scottland-notes#": "notes", "scottland-widgets#": "widgets"}
+    publications = Ipc()
+    publications.call("window-rules/events/watch", {"events": list(slice_of)})
+
+    def published(quiet=0.6):
+        delivered = []
+        while select.select([publications.sock], [], [], quiet)[0]:
+            delivered.append(publications.receive())
+        return delivered
+
+    def check_publication(label, delivered, expect=None, exclude=()):
+        slices = [slice_of[e["event"]] for e in delivered]
+        check(f"{label}: each changed slice is delivered once", len(slices) == len(set(slices)) > 0)
+        check(f"{label}: delivered slices share one new version",
+              len({e["version"] for e in delivered}) == 1 and delivered[0]["version"] > last_version[0])
+        check(f"{label}: delivery follows the publisher's slice order", slices == sorted(slices))
+        if expect is not None:
+            check(f"{label}: delivered slices are {expect}", slices == expect)
+        check(f"{label}: unchanged slices stay silent", not set(slices) & set(exclude))
+        for e in delivered:
+            body = {k: v for k, v in e.items() if k != "event"}
+            check(f"{label}: delivered {slice_of[e['event']]} equals the direct snapshot",
+                  body == ipc.call("scottland/desktop-model", {"slice": slice_of[e["event"]]}))
+        last_version[0] = delivered[0]["version"]
+        return slices
+
+    published()
+    last_version = [ipc.call("scottland/desktop-model")["version"]]
+    ipc.call("scottland/attention", {"window": a, "source": "publication", "attention": True})
+    changed = check_publication("attention on a docked card", published(), exclude=("notes",))
+    check("attention on a docked card changes several slices in one publication", len(changed) > 1)
+    ipc.call("scottland/attention", {"window": a, "source": "publication", "attention": True})
+    check("repeating unchanged attention publishes nothing", published() == [])
+    note = ipc.call("scottland/notes", {"action": "add", "window": a, "writer": "model-test", "text": "same"})
+    check_publication("note add", published(), expect=["notes"])
+    ipc.call("scottland/notes", {"action": "update", "id": note["id"], "text": "same"})
+    check_publication("forced same-text note", published(), expect=["notes"])
+    ipc.call("scottland/attention", {"window": a, "source": "publication", "attention": False})
+    check_publication("attention cleared after a forced note", published(), exclude=("notes",))
+    ipc.call("scottland/notes", {"action": "remove", "id": note["id"]})
+    check_publication("note remove", published(), expect=["notes"])
+    audit("multi-slice publications")
+
     # A helper restart must reconstruct its complete copy with already running cards.
     desktop = shown(a)[1]["desktop"]
     subprocess.run(["busctl", "--user", "emit", "/com/canonical/unity/launcherentry/1",
@@ -343,7 +392,7 @@ try:
                     "application://" + desktop + ".desktop", "2", "count", "x", "9", "count-visible", "b", "true"], check=True)
     time.sleep(0.4)
     audit("badge before restart")
-    bus_pid_file = Path(os.environ["XDG_RUNTIME_DIR"]) / "scottland" / (os.environ["WAYLAND_DISPLAY"] + ".widget-bus.pid")
+    bus_pid_file = session_dir / (os.environ["WAYLAND_DISPLAY"] + ".widget-bus.pid")
     bus_pid = int(bus_pid_file.read_text().splitlines()[0])
     os.kill(bus_pid, 15)
     subprocess.run([str(Path(os.environ["SCOTTLAND_HOOKS"]) / "reload.d/08-widget-bus")], check=True)
@@ -356,6 +405,7 @@ try:
     time.sleep(0.6)
     check("second widget owns mailbox data before reload", diagnostics()["widgets"][str(b)]["Data"] == payload)
     before = ipc.call("scottland/desktop-model")
+    published()
     reload_plugin()
     check("complete handover preserves the second widget mailbox", diagnostics()["widgets"][str(b)]["Data"] == payload)
     audit("model reload")
@@ -366,6 +416,16 @@ try:
           next(v["attention"] for v in after["windows"] if v["id"] == a)
           == next(v["attention"] for v in before["windows"] if v["id"] == a)
           and after["collapsed"] == before["collapsed"])
+    # The watch survives plugin replacement; the replacement's publications match direct reads.
+    reloaded = published()
+    check("a watch kept across reload receives the replacement's publication",
+          reloaded and reloaded[-1]["version"] > before["version"])
+    for e in reloaded:
+        if e["version"] == reloaded[-1]["version"]:
+            body = {k: v for k, v in e.items() if k != "event"}
+            check(f"after reload delivered {slice_of[e['event']]} equals the direct snapshot",
+                  body == ipc.call("scottland/desktop-model", {"slice": slice_of[e["event"]]}))
+    publications.sock.close()
 
     # Guarantee every requested family appears, then shuffle it with the seed and add random steps.
     operations = ["dock", "undock", "collapse", "title", "reload", "esc", "close", "finger", "attention"]
