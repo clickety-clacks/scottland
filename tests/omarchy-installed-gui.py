@@ -63,8 +63,10 @@ def notification(machine, out):
     # The other button is the default body action. Only the named button
     # should invoke our recorder.
     machine.run("cat > ~/gui-test/record <<'PYTHON'\n"
-                "#!/usr/bin/python3\nimport json, sys\nfrom pathlib import Path\n"
-                "Path(__file__).with_name('invocation.json').write_text(json.dumps(sys.argv))\n"
+                "#!/usr/bin/python3\nimport json, sys, time\nfrom pathlib import Path\n"
+                "pending = Path(__file__).with_name('pending.json')\n"
+                "pending.write_text(json.dumps({'argv': sys.argv, 'received_ns': time.time_ns()}))\n"
+                "pending.replace(pending.with_name('invocation.json'))\n"
                 "PYTHON\nchmod +x ~/gui-test/record")
     desktop(machine, "scottland-notify", "send", "-u", "critical", "-t", "0",
             "Adapter test", "Choose the receipt", "--action", "Ignore", "/usr/bin/true",
@@ -88,13 +90,16 @@ def notification(machine, out):
     motion = [{"type": "abs", "data": {"axis": axis, "value": round(coord * 32767 / (size - 1))}}
               for axis, coord, size in [("x", x, width), ("y", y, height)]]
     machine.qmp(("input-send-event", {"events": motion}))
+    before_click = int(machine.run("test ! -e " + shlex.quote(receipt) + " && date +%s%N"))
     for down in (True, False):
         machine.qmp(("input-send-event", {"events": [{"type": "btn", "data": {"down": down, "button": "left"}}]}))
     machine.wait("notification executable receipt", "test -s " + shlex.quote(receipt), 15)
-    observed = json.loads(machine.run("cat " + shlex.quote(receipt)))
-    if observed != [receiver, *args]:
+    raw_receipt = subprocess.check_output(machine.command("cat " + shlex.quote(receipt)))
+    (out / "O35-invocation.json").write_bytes(raw_receipt)
+    observed = json.loads(raw_receipt)
+    if observed["argv"] != [receiver, *args] or observed["received_ns"] < before_click:
         raise RuntimeError(f"Unexpected invocation {observed!r}")
-    return {"shell": json.loads(owner), "pointer": [x, y], "argv": observed}
+    return {"shell": json.loads(owner), "pointer": [x, y], "before_click_ns": before_click, **observed}
 
 
 def wallpaper(machine, out):
@@ -107,12 +112,14 @@ printf '[solar]\\nenabled=true\\nallow_ip=false\\nlocation_set=true\\nlatitude=0
 mv ~/.config/scottland/solar.ini.new ~/.config/scottland/solar.ini""")
     history = []
 
-    def period(mode):
+    def period(mode, expected_boundary=None):
         path = "~/.local/state/scottland/solar-transition.json"
         machine.wait("acknowledged " + mode + " transition",
                      f"""jq -e '.enabled and .mode == "{mode}" and .consumer_ack != null and
                          .consumer_ack == (.consumer_delivery_id // .transition_id)' {path}""", 90)
         event = json.loads(machine.run("cat " + path))
+        if expected_boundary is not None and event["schedule_transition_id"] != expected_boundary:
+            raise RuntimeError(f"Expected boundary {expected_boundary}, observed {event}")
         history.append({"mode": mode, "transition": event["transition_id"], "observed": machine.run("date -u -Iseconds")})
 
     def displayed(mode, phase):
@@ -151,13 +158,14 @@ mv ~/.config/scottland/solar.ini.new ~/.config/scottland/solar.ini""")
         script = """from datetime import datetime, timezone
 import runpy
 cal = runpy.run_path('/usr/lib/scottland/libexec/scottland-solar-theme')
-mode, _, at = cal['next_solar_transition'](datetime.now(timezone.utc), 0, 0)
-print(mode, int(at.timestamp()))"""
-        mode, stamp = machine.run(shlex.join(["python3", "-c", script])).split()
+mode, boundary, at = cal['next_solar_transition'](datetime.now(timezone.utc), 0, 0)
+print(mode, boundary, int(at.timestamp()))"""
+        mode, boundary, stamp = machine.run(shlex.join(["python3", "-c", script])).split()
         if mode != next_mode:
             raise RuntimeError(f"Unexpected next solar event {mode}")
-        machine.run(f"sudo date -u -s @{int(stamp)-12} >/dev/null")
-        period(next_mode)
+        armed = machine.run(f"sudo date -u -s @{int(stamp)-12} -Iseconds")
+        history.append({"next_mode": next_mode, "clock_set_to": armed, "scheduled_boundary": boundary})
+        period(next_mode, boundary)
 
     colors = {"light": (42, 194, 83), "dark": (184, 43, 170)}
     period("light")
@@ -171,6 +179,7 @@ print(mode, int(at.timestamp()))"""
     old = machine.run("pgrep -u \"$USER\" -x wayfire")
     machine.run("sudo systemctl restart display-manager")
     machine.wait("new Scottland compositor", f'pid=$(pgrep -u "$USER" -x wayfire) && test "$pid" != {shlex.quote(old)} && scottland-exec -- omarchy-shell shell ping', 150)
+    history.append({"compositor_before": old, "compositor_after": machine.run('pgrep -u "$USER" -x wayfire')})
     period("light")
     displayed("light", "restarted-light")
     tick("dark")
