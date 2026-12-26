@@ -323,7 +323,7 @@ def main():
                     outcome = report["results"]["Flavorings"]
                     pilot = {"flavorings": args.flavorings_revision, "status": outcome["status"],
                              "inputs": outcome.get("observations", {}).get("inputs"),
-                             "screenshots": {f.name: release.digest(f) for f in sorted(out.glob("Flavorings-*.png"))}}
+                             "screenshots": {f.name: release.digest(f) for f in sorted(out.glob("[0-9][0-9]-Flavorings-*.png"))}}
                     if "error" in outcome:
                         pilot["error"] = outcome["error"]
                     (out / "pilot.json").write_text(json.dumps(pilot, indent=2) + "\n")
