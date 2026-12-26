@@ -48,6 +48,9 @@ check "O35 a shell that stops responding is a failure" "$(run dismiss Omarchy)" 
 
 reset; echo off >"$t/reply"
 check "O35 dnd-toggle prints the new state" "$(run dnd-toggle)" "off exit 0"
+reset
+check "O35 reminder-ui opens the shell's reminder panel" "$(run reminder-ui)" "exit 0"
+check "O35 glyph-hint names the shell's glyph hint" "$(run glyph-hint X)" "omarchy-glyph exit 0"
 check "O35 action-route carries the buttons, Settings among them" \
   "$(run action-route click 1 true button Open 1 true button Settings 2 touch /tmp/s)" \
   'omarchy-exec-argv|["true"]|omarchy-actions|[{"label":"Open","argv":["true"]},{"label":"Settings","argv":["touch","/tmp/s"]}]|exit 0'

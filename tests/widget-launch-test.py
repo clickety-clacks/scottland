@@ -29,6 +29,7 @@ def write(path, text):
 
 write("hooks/widgets/card/widget.toml", 'id = "card"\napps = []\nexec = "card-cmd %t"\n')
 write("data/scottland/widgets/mine/widget.toml", 'id = "mine"\napps = ["^org\\\\.example\\\\.Mail$"]\nexec = "mine-cmd --app %a --title %t --pid %p"\n')
+write("data/applications/org.example.Viewer.desktop", "[Desktop Entry]\nName=Viewer\nIcon=viewer-icon\nExec=viewer\nX-Scottland-Widget=mine\n")
 
 path = os.path.join(os.path.dirname(__file__), "..", "core", "libexec", "scottland-widget-launch")
 loader = importlib.machinery.SourceFileLoader("launch", path)
@@ -51,10 +52,15 @@ def pick(app_id):
     return widget["id"] if widget else None, desktop_id, entry
 
 
+check("WG6 the app's .desktop X-Scottland-Widget names its widget", pick("org.example.Viewer")[0] == "mine")
 write("config/scottland/widgets.ini", "[widgets]\norg.example.Mail = card\norg.example.Other = nonexistent\n")
 check("WG6 the user's widgets.ini wins over the app's own widget", pick("org.example.Mail")[0] == "card")
 write("data/applications/broken.desktop", '[Desktop Entry]\nName=Broken\nExec=broken "unclosed\n')
 check("a malformed .desktop entry elsewhere doesn't stop the choice", pick("org.example.Other2")[0] == "card")
+os.makedirs(f"{root}/data/scottland/widgets/my-card", exist_ok=True)
+write("data/scottland/widgets/my-card/widget.toml", 'id = "card"\napps = []\nexec = "my-card"\n')
+check("WG7 a user's package with the same id wins over the built-in", launch.packages()["card"]["exec"] == "my-card")
+os.remove(f"{root}/data/scottland/widgets/my-card/widget.toml")
 os.remove(f"{root}/config/scottland/widgets.ini")
 # WG8, for real: every placeholder, exec'd in a child process.
 write("data/scottland/widgets/mine/widget.toml", 'id = "mine"\napps = ["^org\\\\.example\\\\.Mail2$"]\n'

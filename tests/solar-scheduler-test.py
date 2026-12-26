@@ -54,11 +54,27 @@ def solar_config(enabled=True, lat=37.77, lon=-122.42):
     return core.read_config()
 
 
-# Check the expected sunrise in UTC at a fixed instant.
+# Check the next sunrise and sunset at fixed UTC instants.
 before_dawn = datetime(2026, 6, 21, 10, tzinfo=timezone.utc)
 sunrise = core.next_solar_transition(before_dawn, 37.77, -122.42)
 check("next event is a future sunrise in the expected UTC period",
       sunrise[0] == "light" and sunrise[2] > before_dawn and sunrise[2].hour in (12, 13))
+before_sunset = datetime(2026, 6, 21, 18, tzinfo=timezone.utc)
+sunset = core.next_solar_transition(before_sunset, 37.77, -122.42)
+check("next event after sunrise is sunset", sunset[0] == "dark" and sunset[2] > before_sunset)
+
+config = solar_config()
+location = (37.77, -122.42)
+with patch.object(core, "set_mode"):
+    core.reconcile(config, location, before_sunset)
+with patch.object(core, "set_mode") as set_mode:
+    core.reconcile(config, location, sunset[2] + timedelta(seconds=1))
+    applied = core.read_transition()
+    core.reconcile(config, location, sunset[2] + timedelta(minutes=1))
+    check("a new transition applies once and duplicate wake is a no-op",
+          set_mode.call_count == 1 and set_mode.call_args.args == ("dark",)
+          and applied["schedule_transition_id"] == sunset[1]
+          and core.MODE.read_text().strip() == "dark" and core.read_transition() == applied)
 
 # The same sunrise must have one identity even when a save, refresh, or relog
 # asks for the current period at a different time. These instants reproduce a
@@ -90,7 +106,6 @@ check("timer wake uses the same identity as the scheduled sunrise",
 solar_config()
 sunrise_stamp = datetime.strptime(same_period_id, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
 prior_rounded_id = (sunrise_stamp-timedelta(seconds=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
-location = (37.77, -122.42)
 core.write_transition({
     "schema": 1, "enabled": True, "location": core.location_key(location),
     "mode": "light", "transition_id": prior_rounded_id+"#prior",
