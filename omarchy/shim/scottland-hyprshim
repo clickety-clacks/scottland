@@ -594,28 +594,22 @@ class Translator:
                     result.append(self.disabled_monitor(head, len(result)))
         return result
 
-    def workspaces(self):
+    def workspaces(self, *, active_only=False):
+        focused = self.focused_output_id() if active_only else None
         outputs, views = self.outputs(), self.views()
-        result = []
         for index, output in enumerate(outputs):
-            here = sorted((v for v in views if v.get("output-id") == output["id"]),
-                          key=lambda v: v.get("last-focus-timestamp", 0), reverse=True)
-            result.append({
+            if active_only and output["id"] != focused:
+                continue
+            here = [v for v in views if v.get("output-id") == output["id"]]
+            last = max(here, key=lambda v: v.get("last-focus-timestamp", 0), default=None)
+            yield {
                 "id": index + 1, "name": str(index + 1),
                 "monitor": output["name"], "monitorID": index,
                 "windows": len(here), "hasfullscreen": any(v.get("fullscreen") for v in here),
-                "lastwindow": address(here[0]["id"]) if here else "0x0",
-                "lastwindowtitle": here[0].get("title", "") if here else "",
+                "lastwindow": address(last["id"]) if last else "0x0",
+                "lastwindowtitle": last.get("title", "") if last else "",
                 "ispersistent": False, "tiledLayout": "scottland",
-            })
-        return result
-
-    def active_workspace(self):
-        focused = self.focused_output_id()
-        for workspace, output in zip(self.workspaces(), self.outputs()):
-            if output["id"] == focused:
-                return workspace
-        return {}
+            }
 
     def active_window(self):
         view = self.focused_view()
@@ -836,9 +830,9 @@ class Translator:
         if command == "monitors":
             return self.monitors(include_disabled=args.split(" ", 1)[0] == "all")
         if command == "workspaces":
-            return self.workspaces()
+            return list(self.workspaces())
         if command == "activeworkspace":
-            return self.active_workspace()
+            return next(self.workspaces(active_only=True), {})
         if command == "clients":
             return self.clients()
         if command == "activewindow":
