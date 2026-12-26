@@ -17,4 +17,7 @@ Run `tests/journeys/run sunlight` for the standalone solar rows in the test
 manifest. The VM journeys take the native suite's arguments and return its
 exit status. Use `tests/journeys/run omarchy-version --help` or
 `tests/journeys/run omarchy-release --help` for the required images, packages
-and output paths. Invoke them on a provisioned VM test runner.
+and output paths. Supply a fresh disposable output directory for each run;
+the version suite replaces that directory. Both suites write `result.json`.
+The release suite also writes `receipt.json` and returns 2 for an incomplete
+run. Invoke them on a provisioned VM test runner.
