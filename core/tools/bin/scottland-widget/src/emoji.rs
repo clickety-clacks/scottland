@@ -1,9 +1,8 @@
-use std::env;
+use crate::helpers::{helper, with_input};
 use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Write};
-use std::os::unix::fs::PermissionsExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Output, Stdio};
 
 const USAGE: &str = "usage: scottland-emoji [--copy]";
@@ -40,8 +39,8 @@ fn choose(args: impl Iterator<Item = OsString>) -> Result<u8, String> {
     }
     .map_err(|error| format!("could not read the Unicode emoji catalogue: {error}"))?;
     let entries = entries(&data)?;
-    let picker = helper(&hooks, "scottland-list-picker")?;
-    let clipboard = helper(&hooks, "scottland-clipboard")?;
+    let picker = helper("scottland-list-picker")?;
+    let clipboard = helper("scottland-clipboard")?;
     let target = if copy {
         None
     } else {
@@ -120,23 +119,6 @@ fn entries(data: &str) -> Result<Vec<(&str, String)>, String> {
     Ok(rows)
 }
 
-fn helper(hooks: &Path, name: &str) -> Result<PathBuf, String> {
-    env::var_os("PATH")
-        .iter()
-        .flat_map(env::split_paths)
-        .map(|path| path.join(name))
-        .find(|path| {
-            fs::metadata(path).is_ok_and(|metadata| {
-                metadata.is_file() && metadata.permissions().mode() & 0o111 != 0
-            })
-        })
-        .or_else(|| {
-            let path = hooks.join("libexec").join(name);
-            path.is_file().then_some(path)
-        })
-        .ok_or_else(|| format!("{name} is not installed"))
-}
-
 fn clipboard_token(clipboard: &Path, command: &str, fallback: &str) -> Result<String, String> {
     let output = Command::new(clipboard)
         .arg(command)
@@ -173,27 +155,6 @@ impl Drop for Snapshot<'_> {
                 .status();
         }
     }
-}
-
-fn with_input(command: &mut Command, input: &[u8]) -> Result<Output, String> {
-    let mut child = command
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|error| error.to_string())?;
-    let mut stdin = child.stdin.take().expect("piped input");
-    let output = std::thread::scope(|scope| {
-        let writer = scope.spawn(move || stdin.write_all(input));
-        let output = child.wait_with_output();
-        let written = writer.join().expect("input writer only writes to a pipe");
-        match (output, written) {
-            (Ok(output), _) if !output.status.success() => Ok(output),
-            (Ok(output), Ok(())) => Ok(output),
-            (Err(error), _) | (_, Err(error)) => Err(error),
-        }
-    });
-    output.map_err(|error| error.to_string())
 }
 
 fn report_failure(output: Output, fallback: Option<&str>) -> Result<u8, String> {

@@ -2,6 +2,7 @@ mod clipboard;
 mod clipboard_labels;
 mod clipboard_protocol;
 mod emoji;
+mod helpers;
 mod keybinding_labels;
 mod keybindings;
 mod list_picker;
