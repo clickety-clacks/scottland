@@ -42,6 +42,7 @@ tests/widget-input-test.py	headless	tests/headless.sh
 tests/widgets-test.sh	headless	tests/headless.sh
 tests/windowing-test.sh	headless	tests/headless.sh
 tests/window-mode-tint-pixel-test.sh	headless	tests/headless.sh
+tests/window-name-test.sh	headless	tests/headless.sh
 tests/window-notes-test.sh	headless	tests/headless.sh
 tests/zone-pin-test.sh	headless	tests/headless.sh
 tests/solar-scheduler-test.py	standalone	none
