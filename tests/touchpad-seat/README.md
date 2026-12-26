@@ -4,7 +4,7 @@ Use a disposable Linux VM with Scottland Core installed from the revision being
 tested. Give the guest an isolated seat with no other external pointing devices
 and no host input passthrough. The unprivileged test user needs access to seatd,
 evdev and guest uinput. Provide a guest-local virtual DRM output. Install Wayfire with its DRM and libinput backends,
-GTK 4, python-gobject and python-evdev. From the matching checkout run
+GTK 4, python-gobject, python-evdev and the `libinput list-devices` tool. From the matching checkout run
 
 ```sh
 dbus-run-session -- tests/touchpad-seat/run.py build
@@ -20,6 +20,9 @@ off with the mouse removed so conditional suppression cannot mask a lost
 setting. It then turns the pad on and checks delivery from both devices.
 
 The printed evidence directory contains the checkout revision, installed plugin
-digest, udev device classifications, compositor and client logs and per-session observations in JSON Lines.
+digest, udev device classifications, the matching libinput device reports,
+compositor and client logs and per-session observations in JSON Lines. The
+runner checks that libinput recognizes each named pointer and exposes tapping
+on the touchpad, including after reconnect.
 A failed run keeps its evidence and exits with an error. Record the installed
 package build revision alongside these files when reporting a run.

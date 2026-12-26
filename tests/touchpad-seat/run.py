@@ -51,11 +51,30 @@ def record_classification(device, expected):
     node = device.device.path
     properties = command("udevadm", "info", "--query=property", "--name", node)
     classes = sorted(line for line in properties.splitlines() if line.startswith("ID_INPUT"))
-    observation = dict(device=device.name, node=node, udev=classes)
+    listing = subprocess.check_output(
+        ["libinput", "list-devices"], text=True, timeout=12,
+        env={**os.environ, "LC_ALL": "C"})
+    libinput = {}
+    for block in listing.strip().split("\n\n"):
+        fields = {}
+        for line in block.splitlines():
+            key, separator, value = line.partition(":")
+            if separator:
+                fields[key.strip()] = value.strip()
+        if node in fields.get("Kernel", "").split():
+            libinput = fields
+            break
+    observation = dict(device=device.name, node=node, udev=classes, libinput=libinput)
     print(json.dumps(observation), flush=True)
     with (Path(os.environ["XDG_STATE_HOME"]).parent / "devices.jsonl").open("a") as log:
         print(json.dumps(observation), file=log)
     require(f"ID_INPUT_{expected}=1" in classes, f"{device.name}: expected {expected}")
+    require(libinput.get("Device") == device.name and
+            "pointer" in libinput.get("Capabilities", "").split(),
+            f"{node}: libinput did not identify the named pointer")
+    tap = libinput.get("Tap-to-click")
+    require(tap in (("enabled", "disabled") if expected == "TOUCHPAD" else ("n/a",)),
+            f"{node}: unexpected libinput tap capability for {expected}: {tap}")
 
 
 def touchpad():
