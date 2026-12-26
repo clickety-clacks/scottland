@@ -901,6 +901,131 @@ try:
           "R5 touchpad (e): only the touchpad owner release commits the pair")
     check(not events("B"), "R5 touchpad (e): held middle event never reaches B")
 
+    # L24 slop per device. The touchpad hands a middle press to center resize at 8 px; a mouse
+    # middle press stays a click until it travels past 12 px. A long hold delay keeps these
+    # presses from turning into WK39 hold offers while the scenario steps through them.
+    hold_delay = ipc("wayfire/get-config-option", {"option": "scottland/window_hold_delay"})["value"]
+    ipc("wayfire/set-config-options", {"scottland/window_hold_delay": 3000})
+
+    setup()
+    clear_events()
+    a = geometry("A")
+    x, y = a["x"] + a["width"] / 2, a["y"] + a["height"] / 2
+    pointer(x, y)
+    pad_button(True)
+    wait(lambda: state()["middle_pending"], what="touchpad 6 px press pending")
+    pad_motion(x + 6, y)
+    pad_button(False)
+    wait(lambda: len(events("A")) == 2, what="touchpad 6 px click replay")
+    check([(event["edge"], event["button"]) for event in events("A")] == [("press", 2), ("release", 2)],
+          "L24 slop: a touchpad middle press that moves 6 px is still one click to A")
+    check(geometry("A") == a, "L24 slop: a 6 px touchpad click leaves A's geometry unchanged")
+
+    setup()
+    clear_events()
+    a = geometry("A")
+    x, y = a["x"] + a["width"] / 2, a["y"] + a["height"] / 2
+    pointer(x, y)
+    pad_button(True)
+    wait(lambda: state()["middle_pending"], what="touchpad 10 px press pending")
+    pad_motion(x + 10, y)
+    wait(lambda: not state()["middle_pending"], what="touchpad 10 px press leaves its click slop")
+    pad_button(False)
+    wait(lambda: not state()["middle_resizing"] and not state()["middle_consumed"],
+         what="touchpad 10 px release ends the resize")
+    time.sleep(.3)  # a bounded window in which a wrongly replayed click would arrive
+    check(not all_events(), "L24 slop: a touchpad middle press that moves 10 px is a resize, never a click")
+
+    setup()
+    clear_events()
+    a = geometry("A")
+    x, y = a["x"] + a["width"] / 2, a["y"] + a["height"] / 2
+    pointer(x, y)
+    button("BTN_MIDDLE", True)
+    wait(lambda: state()["mouse_middle_pending"], what="mouse 11 px press pending")
+    pointer(x + 11, y)
+    button("BTN_MIDDLE", False)
+    wait(lambda: len(events("A")) == 2, what="mouse 11 px click replay")
+    check([(event["edge"], event["button"]) for event in events("A")] == [("press", 2), ("release", 2)],
+          "R4 slop: a mouse middle press that moves 11 px is still one click to A")
+    check(geometry("A") == a, "R4 slop: an 11 px mouse click does not move A")
+
+    # One middle press at a time. While the touchpad owns a withheld press, a mouse middle click is
+    # an ordinary client click, and its release cannot resolve the touchpad's press.
+    setup()
+    clear_events()
+    a = geometry("A")
+    x, y = a["x"] + a["width"] / 2, a["y"] + a["height"] / 2
+    pointer(x, y)
+    pad_button(True)
+    wait(lambda: state()["middle_pending"], what="touchpad owns the middle press")
+    button("BTN_MIDDLE", True)
+    wait(lambda: len(events("A")) == 1, what="mouse press during the touchpad press reaches A")
+    button("BTN_MIDDLE", False)
+    wait(lambda: len(events("A")) == 2, what="mouse release during the touchpad press reaches A")
+    check([(event["edge"], event["button"]) for event in events("A")] == [("press", 2), ("release", 2)],
+          "one owner: a mouse middle click while the touchpad holds its press reaches A at once")
+    pad_button(False)
+    wait(lambda: len(events("A")) == 4, what="touchpad owner release replays its own click")
+    check([(event["edge"], event["button"]) for event in events("A")[2:]] == [("press", 2), ("release", 2)],
+          "one owner: the touchpad's own release still replays its withheld click to A")
+    check(geometry("A") == a, "one owner: neither click moves A")
+
+    # The reverse: while the mouse owns a withheld press, the touchpad's middle click passes straight
+    # through, and only the mouse's own release replays the mouse click.
+    setup()
+    clear_events()
+    a = geometry("A")
+    x, y = a["x"] + a["width"] / 2, a["y"] + a["height"] / 2
+    pointer(x, y)
+    button("BTN_MIDDLE", True)
+    wait(lambda: state()["mouse_middle_pending"], what="mouse owns the middle press")
+    pad_button(True)
+    wait(lambda: len(events("A")) == 1, what="touchpad press during the mouse press reaches A")
+    pad_button(False)
+    wait(lambda: len(events("A")) == 2, what="touchpad release during the mouse press reaches A")
+    check([(event["edge"], event["button"]) for event in events("A")] == [("press", 2), ("release", 2)],
+          "one owner: a touchpad middle click while the mouse holds its press reaches A at once")
+    button("BTN_MIDDLE", False)
+    wait(lambda: len(events("A")) == 4, what="mouse owner release replays its own click")
+    check([(event["edge"], event["button"]) for event in events("A")[2:]] == [("press", 2), ("release", 2)],
+          "one owner: the mouse's own release still replays its withheld click to A")
+    check(geometry("A") == a, "one owner: neither click moves A")
+
+    ipc("wayfire/set-config-options", {"scottland/window_hold_delay": hold_delay})
+
+    # WK39 preview actors: closing the partner window while its pair preview is drawn must not
+    # disturb the held window or leave the middle press owned. The next quick click is ordinary.
+    setup()
+    focus("A")
+    clear_events()
+    b = geometry("B")
+    x, y = b["x"] + b["width"] / 2, b["y"] + b["height"] / 2
+    pointer(x, y)
+    button("BTN_MIDDLE", True)
+    wait(lambda: hold_offer().get("active") and state()["mouse_middle_dragging"],
+         timeout=5, what="pair offer before the partner closes")
+    command("hide", "A")
+    wait(lambda: not any(row.get("title") == "Middle-A" for row in views()), what="partner A unmaps mid-offer")
+    button("BTN_MIDDLE", False)
+    wait(lambda: not state()["dragging"] and not hold_offer().get("active"), what="offer ends after the partner closed")
+    check(view("B") is not None and view("B").get("mapped", True),
+          "WK39 actors: the held window stays mapped when its partner closes mid-preview")
+    check(not events("B"), "WK39 actors: the held press and release never reach B")
+    command("show", "A")
+    wait(lambda: any(row.get("title") == "Middle-A" for row in views()), what="A remaps after the offer")
+    setup()
+    clear_events()
+    a = geometry("A")
+    x, y = a["x"] + a["width"] / 2, a["y"] + a["height"] / 2
+    pointer(x, y)
+    button("BTN_MIDDLE", True)
+    wait(lambda: state()["mouse_middle_pending"], what="first press after the closed-partner offer")
+    button("BTN_MIDDLE", False)
+    wait(lambda: len(events("A")) == 2, what="click after the closed-partner offer")
+    check([(event["edge"], event["button"]) for event in events("A")] == [("press", 2), ("release", 2)],
+          "WK39 actors: after a partner closes mid-preview, the next middle click reaches A once")
+
     # R2: fullscreen surfaces are not target windows; presses arrive immediately.
     setup()
     clear_events()
