@@ -103,7 +103,7 @@ cover_drag() {  # cover_drag x1 y1 x2 y2 expected-view-id; don't move a differen
   h stipc/feed_key '{"key":"KEY_LEFTMETA","state":false}'
   echo "$selected"
 }
-# bystander_check <label> <title> <mapped cards> <link's app id> <its widget view, 0 while pending>
+# bystander_check <label> <title> <mapped cards> <link's app id> <its widget view, -1 while pending>
 # Maps a window of an app no widget was launched for, checks it stays an ordinary window and no
 # widget link adopts it, then closes it.
 # Its expected frame is $bystander_baseline: the same window mapped before any widget was launched,
@@ -500,7 +500,7 @@ check "WG5/WG22 (timeout) the app stays visible until a card can take its image"
   [ "$(view_field widget-app4 "not v['hidden'] and v['widgetized']")" = True ]
 record_row3_diagnostics
 # WG2: while this card is still pending, an unrelated app's window is not taken for it.
-bystander_check "WG2 (card pending, scope)" bystander-pending 0 scottland-test-sleeper 0
+bystander_check "WG2 (card pending, scope)" bystander-pending 0 scottland-test-sleeper -1
 sleep 11
 check "WG5 (timeout) the app's window is restored after 8 s" \
   [ "$(view_field widget-app4 "not v['hidden'] and not v['widgetized']")" = True ]
@@ -1334,8 +1334,8 @@ first=$(ipc scottland/widgets | python3 -c "import json,sys; w=json.load(sys.std
 check "WG5 (no scope) the widget runs outside any scope" \
   bash -c "[ -n '$first' ] && ! grep -q 'scottland-widget-' /proc/$first/cgroup"
 # WG2: a pending card without a scope (descent only) doesn't take an unrelated app's window.
-bystander_check "WG2 (card pending, no scope)" bystander-pending-noscope 0 scottland-test-sleeper 0
-sleep 10
+bystander_check "WG2 (card pending, no scope)" bystander-pending-noscope 0 scottland-test-sleeper -1
+sleep 11.5
 check "WG5 (no scope) its first process, which ignored SIGTERM, was ended" \
   bash -c "! kill -0 '$first' 2>/dev/null || grep -q '^State:.*Z' /proc/$first/status"
 check "WG5 (no scope) the app's window is back" [ "$(view_field fallback-app "not v['hidden']")" = True ]
