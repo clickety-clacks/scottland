@@ -3697,21 +3697,30 @@ class scottland_plugin_t : public wf::plugin_interface_t,
         return waiting;
     }
 
+    enum class widget_map_stage { placement, adoption };
+
+    widget_link_t *pending_widget_for(wayfire_toplevel_view view, widget_map_stage stage)
+    {
+        std::optional<pid_t> pid;
+        for (auto& [id, link] : model.widgets)
+        {
+            if (link.widget.lock() || !link.launcher) continue;
+            // Looking up an unmapped surface can walk every client's resources.
+            if (!pid) pid = stage == widget_map_stage::placement ? mapping_pid(view) : view_pid(view);
+            if (in_scope(*pid, link.launcher->unit)) return &link;
+            // Adoption checks the launcher is still alive on both sides of the ancestry lookup.
+            if (alive(link.launcher) && descends_from(*pid, link.launcher->pid) &&
+                (stage == widget_map_stage::placement || alive(link.launcher))) return &link;
+        }
+        return nullptr;
+    }
+
     /** A window mapped: is it a widget we launched? Then place it where its app window was dropped. */
     bool adopt_widget(wayfire_toplevel_view view)
     {
-        pid_t pid = view_pid(view);
-        for (auto& [id, link] : model.widgets)
+        if (auto pending = pending_widget_for(view, widget_map_stage::adoption))
         {
-            if (link.widget.lock() || !link.launcher ||
-                !(in_scope(pid, link.launcher->unit) ||
-                  // Without a scope: descent from the launched process, while it still runs (its
-                  // number could belong to someone else once it has exited).
-                  (alive(link.launcher) && descends_from(pid, link.launcher->pid) && alive(link.launcher))))
-            {
-                continue;
-            }
-
+            auto& link = *pending;
             link.widget = view->weak_from_this();
             index_widget_view(link.window_id);
             set_scale(view, 1.0);
@@ -4129,29 +4138,21 @@ class scottland_plugin_t : public wf::plugin_interface_t,
                 continue;
             }
 
-            pid_t pid = mapping_pid(view);
-            for (auto& [id, link] : model.widgets)
+            if (auto link = pending_widget_for(view, widget_map_stage::placement))
             {
-                if (link.widget.lock() || !link.launcher || !(in_scope(pid, link.launcher->unit) ||
-                    (alive(link.launcher) && descends_from(pid, link.launcher->pid))))
+                auto output = output_alive(link->output) ? link->output : view->get_output();
+                if (!output)
                 {
                     continue;
                 }
 
-                auto output = output_alive(link.output) ? link.output : view->get_output();
-                if (!output)
-                {
-                    break;
-                }
-
                 auto& pending = toplevel->pending();
-                position_widget(view, pending, output, link);
+                position_widget(view, pending, output, *link);
                 // Scottland owns this form's appearance. Wayfire's ordinary map zoom/fade
                 // would shrink/fade the app snapshot a second time during the handoff.
                 view->set_property("open-animation-type", std::string("none"));
                 view->set_property("startup-x", pending.geometry.x);
                 view->set_property("startup-y", pending.geometry.y);
-                break;
             }
         }
     };
