@@ -580,29 +580,34 @@ struct renderer_t::impl
         under_p.deactivate();
         return texels;
     }
+    // The first level reads the caller's textures. Every later level reads the
+    // preceding target, using its actual dimensions for odd-sized outputs.
+    GLuint reduce(OpenGL::program_t &program, const target_t &first)
+    {
+        const target_t *input = &first;
+        for (auto &target : reduction)
+        {
+            program.use(wf::TEXTURE_TYPE_RGBA);
+            program.uniformMatrix4f("MVP", glm::ortho(0.f, float(target.width), 0.f, float(target.height), -1.f, 1.f));
+            program.uniform1i("uFirst", input == &first);
+            program.uniform2f("uInputSize", input->width, input->height);
+            bind(program, "uReduce", 3, input == &first ? 0 : input->texture);
+            draw_to(program, target);
+            input = &target;
+        }
+        return input->texture;
+    }
     float measure(float &wave_energy, float &dye_energy)
     {
-        GLuint input = 0;
-        int iw = wave[0].width, ih = wave[0].height;
-        for (size_t i = 0; i < reduction.size(); i++)
-        {
-            auto &t = reduction[i];
-            common(energy_p, t.width, t.height);
-            energy_p.uniform1i("uFirst", i == 0 ? 1 : 0);
-            // WK14 renders immediate contribution-weighted hint dye instead of the
-            // simulated dye while every emitter is hinted. Invisible half-float dye
-            // oscillations must not prevent sleep; visible waves still have to settle.
-            // Removing/changing hints wakes the normal dye simulation via source state.
-            energy_p.uniform1f("uDyeVisible", std::all_of(sources.begin(), sources.end(),
-                [](const source_t &s) { return !s.emitter || s.hinted; }) ? 0.f : 1.f);
-            energy_p.uniform2f("uInputSize", iw, ih);
-            bind(energy_p, "uPrevious", 5, dye[1].texture);
-            bind(energy_p, "uReduce", 6, input);
-            draw_to(energy_p, t);
-            input = t.texture;
-            iw = t.width;
-            ih = t.height;
-        }
+        energy_p.use(wf::TEXTURE_TYPE_RGBA);
+        energy_p.uniform1f("uPacked", packed ? 1.f : 0.f);
+        // WK14 shows hint tint instead of the simulated dye while every emitter is hinted.
+        energy_p.uniform1f("uDyeVisible", std::all_of(sources.begin(), sources.end(),
+            [](const source_t &s) { return !s.emitter || s.hinted; }) ? 0.f : 1.f);
+        bind(energy_p, "uWave", 0, wave[0].texture);
+        bind(energy_p, "uDyeTex", 1, dye[0].texture);
+        bind(energy_p, "uPrevious", 2, dye[1].texture);
+        GLuint input = reduce(energy_p, wave[0]);
         // Read via an RGBA8 target (GLES 2 guarantees this read format).
         copy_p.use(wf::TEXTURE_TYPE_RGBA);
         copy_p.uniformMatrix4f("MVP", glm::ortho(0.f, 1.f, 0.f, 1.f, -1.f, 1.f));
@@ -1330,25 +1335,11 @@ int renderer_t::backdrop_changes()
         glDisable(GL_SCISSOR_TEST);
         glDisable(GL_BLEND);
         under_pixels += p->flush_under();
-        GLuint input = 0;
-        int iw = p->under.width, ih = p->under.height;
-        for (size_t i = 0; i < p->reduction.size(); i++)
-        {
-            auto &t = p->reduction[i];
-            auto &program = p->change_p;
-            program.use(wf::TEXTURE_TYPE_RGBA);
-            program.uniformMatrix4f("MVP", glm::ortho(0.f, float(t.width), 0.f, float(t.height), -1.f, 1.f));
-            program.uniform1i("uFirst", i == 0 ? 1 : 0);
-            program.uniform2f("uInputSize", iw, ih);
-            bind(program, "uUnder", 0, p->under.texture);
-            bind(program, "uSeen", 1, p->seen.texture);
-            bind(program, "uMask", 2, p->mask.texture);
-            bind(program, "uReduce", 3, input);
-            p->draw_to(program, t);
-            input = t.texture;
-            iw = t.width;
-            ih = t.height;
-        }
+        p->change_p.use(wf::TEXTURE_TYPE_RGBA);
+        bind(p->change_p, "uUnder", 0, p->under.texture);
+        bind(p->change_p, "uSeen", 1, p->seen.texture);
+        bind(p->change_p, "uMask", 2, p->mask.texture);
+        GLuint input = p->reduce(p->change_p, p->under);
         p->copy_p.use(wf::TEXTURE_TYPE_RGBA);
         p->copy_p.uniformMatrix4f("MVP", glm::ortho(0.f, 1.f, 0.f, 1.f, -1.f, 1.f));
         if (!p->change_read.fb && !p->change_read.allocate(1, 1, true, p->es3))
