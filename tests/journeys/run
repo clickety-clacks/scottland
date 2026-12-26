@@ -8,6 +8,7 @@ usage() {
 Usage: tests/journeys/run COMMAND [ARGS...]
 
   setup           Build checkout-local compositor, command tools and test hooks
+  stage           Prepare committed source for the shared Linux guest
   clipboard       Paste text and emoji into real clients in isolated sessions
   output-reload   Exercise power and reload in a private software compositor
   window-tint     Run the window-mode tint and pairing checks
@@ -28,7 +29,11 @@ if (($#)); then usage >&2; exit 2; fi
 
 cd "$repo"
 case "$command" in
-  setup) exec make test-hooks ;;
+  setup)
+    if [[ -n ${ORG_E2E_RUNNER:-} ]]; then tests/journeys/stage; fi
+    exec make test-hooks
+    ;;
+  stage) exec tests/journeys/stage ;;
   clipboard) export SCOTTLAND_HEADLESS_ISOLATION=1; exec tests/clipboard-paste-fallback-test.sh ;;
   output-reload) exec tests/output-power-reload-test.sh ;;
   window-tint) export I=tint; exec tests/driver.sh ;;
