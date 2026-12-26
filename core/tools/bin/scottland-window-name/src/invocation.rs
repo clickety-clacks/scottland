@@ -72,6 +72,11 @@ impl TimerStop {
     }
 }
 
+/// Unbudgeted CLI requests have no work deadline.
+pub fn ensure_work(invocation: Option<&Invocation>) -> Result<(), String> {
+    invocation.map_or(Ok(()), Invocation::ensure_work)
+}
+
 impl Invocation {
     pub fn new(budget_ms: u64, start_ns: u64, entry_ns: u64) -> Result<Self, String> {
         if budget_ms == 0 {
