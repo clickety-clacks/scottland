@@ -4,7 +4,6 @@
 import json
 import os
 from pathlib import Path
-import re
 import signal
 import socket
 import struct
@@ -17,6 +16,7 @@ REPO = Path(__file__).resolve().parents[1]
 MODE = sys.argv[1]
 ART = Path(sys.argv[2]).resolve()
 APP = Path(sys.argv[3]).resolve()
+TRACE = Path(sys.argv[4])
 CLIPBOARD = REPO / "core/libexec/scottland-clipboard"
 EMOJI = REPO / "core/libexec/scottland-emoji"
 FOOT_TARGET = REPO / "tests/clipboard-paste-terminal-target.py"
@@ -95,11 +95,11 @@ def stop_owned(process, identity):
         process.wait(timeout=3)
 
 
-def launch(label, argv, identity, env=ENV):
+def launch(label, argv, identity):
     stdout = (ART / f"{label}.stdout").open("wb")
     stderr = (ART / f"{label}.stderr").open("wb")
     process = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=stdout, stderr=stderr,
-                               env=env, start_new_session=True)
+                               env=ENV, start_new_session=True)
     CHILDREN.append((process, identity, stdout, stderr))
     # The child can be visible in /proc before exec has published its command line.
     deadline = time.monotonic() + 2
@@ -230,9 +230,22 @@ def tap(name):
         key(name, False)
 
 
-def service_keymaps():
-    trace = (ART / "clipboard-service.stderr").read_text(errors="replace")
-    return re.findall(r"zwp_virtual_keyboard_v1[@#](\d+)\.keymap\(", trace)
+def keyboard_events(pid):
+    prefix = f"clipboard-test {pid} "
+    with TRACE.open(errors="replace") as stream:
+        return [line[len(prefix):].split() for line in stream if line.startswith(prefix)]
+
+
+def wait_for_relay(label, service, symbol):
+    deadline = time.monotonic() + 8
+    while True:
+        maps = [row for row in keyboard_events(service.pid) if row[0] == "map"]
+        if maps and int(maps[-1][2]) == ord(symbol):
+            check(label + " relayed map", True, f"keyboard={maps[-1][1]} AD06={symbol}")
+            return maps[-1][1]
+        if time.monotonic() >= deadline:
+            raise AssertionError(f"{label} expected AD06={symbol} in virtual keyboard map, saw {maps}")
+        time.sleep(0.05)
 
 
 def live_layout_case(client, service):
@@ -242,12 +255,12 @@ def live_layout_case(client, service):
     if gtk:
         app_id = "org.scottland.test.livepaste"
         argv = [str(APP), app_id, str(ready), str(result)]
-        modifier = "LEFTCTRL"
     else:
         app_id = "foot"
         argv = ["foot", "--app-id", app_id, "python3", "-u", str(FOOT_TARGET),
                 str(ready), str(result), "--raw"]
-        modifier = "LEFTSHIFT"
+    control = gtk and MODE == "fallback"
+    modifier = "LEFTCTRL" if control else "LEFTSHIFT"
 
     process = launch(label, argv, argv[0])
     try:
@@ -257,24 +270,18 @@ def live_layout_case(client, service):
         tap("Y")
         observe(label + " US key", result, b"y")
 
-        initial = service_keymaps()
+        keyboard = wait_for_relay(label + " US", service, "y")
         ipc("wayfire/set-config-options", {"input/xkb_layout": "de"})
         tap("Y")
         observe(label + " German key", result, b"yz")
-        # The daemon's Wayland transport distinguishes an updated live virtual
-        # keyboard from one recreated after the switch. Text is checked at the client.
-        deadline = time.monotonic() + 8
-        while len(maps := service_keymaps()) <= len(initial) and time.monotonic() < deadline:
-            time.sleep(0.05)
-        check(label + " keymap relayed on existing keyboard",
-              initial and len(maps) > len(initial) and len(set(maps)) == 1,
-              f"keyboard IDs before={initial} after={maps}")
+        new_keyboard = wait_for_relay(label + " German", service, "z")
+        check(label + " relayed on same keyboard", new_keyboard == keyboard)
 
         payload = b" paste proof"
         try:
             key(modifier, True)
             # Make the hold observable before asking the clipboard service to paste.
-            if gtk:
+            if control:
                 tap("BACKSPACE")  # Ctrl+Backspace deletes the word "yz".
                 observe(label + " Control held", result, b"")
                 prefix = b""
@@ -282,8 +289,18 @@ def live_layout_case(client, service):
                 tap("Y")
                 prefix = b"yzZ"
                 observe(label + " Shift held", result, prefix)
+            before = keyboard_events(process.pid)
+            held_mods = next((row[1:] for row in reversed(before) if row[0] == "mods"), [])
+            check(label + " client received depressed modifier", held_mods and int(held_mods[0]) != 0,
+                  f"modifiers={held_mods}")
             run_paste(label, [str(CLIPBOARD), "copy-text"], payload, (result, prefix + payload))
-            if gtk:
+            # Sample the focused client's protocol stream before stipc can take
+            # back the seat. The completed clipboard transfer follows the chord.
+            after = keyboard_events(process.pid)
+            final_mods = next((row[1:] for row in reversed(after) if row[0] == "mods"), [])
+            paste_key = "110" if MODE == "default" else "47"  # KEY_INSERT / KEY_V
+            chord = after[len(before):]
+            if control:
                 tap("BACKSPACE")
                 held = b" paste "
             else:
@@ -294,9 +311,12 @@ def live_layout_case(client, service):
             key(modifier, False)
         tap("Y")
         observe(label + " input after release", result, held + b"z")
-        trace = (ART / "clipboard-service.stderr").read_text(errors="replace")
-        check(label + " single service and virtual keyboard",
-              verify_process(service, str(SERVICE)) and trace.count(".create_virtual_keyboard(") == 1)
+        check(label + " paste chord delivered", ["key", paste_key, "1"] in chord and
+              ["key", paste_key, "0"] in chord, f"client events={chord}")
+        check(label + " client modifier state before next input", held_mods == final_mods,
+              f"before paste={held_mods} after paste={final_mods}")
+        check(label + " single service and virtual keyboard", verify_process(service, str(SERVICE)) and
+              keyboard_events(service.pid).count(["create"]) == 1)
     finally:
         stop_owned(process, argv[0])
 
@@ -304,8 +324,7 @@ def live_layout_case(client, service):
 def main():
     if MODE not in ("default", "fallback"):
         raise ValueError("mode must be default or fallback")
-    service_env = dict(ENV, WAYLAND_DEBUG="client") if MODE == "fallback" else ENV
-    service = launch("clipboard-service", [str(SERVICE)], str(SERVICE), service_env)
+    service = launch("clipboard-service", [str(SERVICE)], str(SERVICE))
     wait_for_service(service, str(SERVICE))
     check("private clipboard service responds", True, f"pid={service.pid}")
 
@@ -320,13 +339,12 @@ def main():
              b"unused-clipboard", "😀".encode("utf-8"), [str(EMOJI)])
     foot_case("foot-text", b"foot-paste-proof\n")
 
-    if MODE == "fallback":
-        for client in ("gtk", "foot"):
-            try:
-                live_layout_case(client, service)
-            except (AssertionError, RuntimeError, OSError, subprocess.SubprocessError) as error:
-                RESULTS.append({"name": "live-layout-" + client, "passed": False, "detail": str(error)})
-                print(f"FAIL live-layout-{client}: {error}", flush=True)
+    for client in ("gtk", "foot"):
+        try:
+            live_layout_case(client, service)
+        except (AssertionError, RuntimeError, OSError, subprocess.SubprocessError) as error:
+            RESULTS.append({"name": "live-layout-" + client, "passed": False, "detail": str(error)})
+            print(f"FAIL live-layout-{client}: {error}", flush=True)
 
     (ART / f"{MODE}-results.json").write_text(json.dumps(RESULTS, indent=2) + "\n",
                                                encoding="utf-8")
