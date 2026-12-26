@@ -4,6 +4,8 @@
 File publications stand in for Omarchy theme selection; no compositor, user
 configuration, installed theme setter or timer is exercised by these fixtures.
 """
+from contextlib import redirect_stderr
+import io
 import importlib.util
 from importlib.machinery import SourceFileLoader
 import json
@@ -311,6 +313,32 @@ class ThemeMemory(unittest.TestCase):
             finally:
                 process.terminate()
                 process.wait(timeout=5)
+
+    def test_watch_reports_read_failure_and_resumes_after_backoff(self):
+        self.event("light", "sunrise")
+        self.adapter.config_file.write_text("broken mapping")
+
+        def correct_mapping(delay):
+            self.assertEqual(delay, 300)
+            self.assertEqual(self.calls, [])
+            self.adapter.config_file.write_text("[themes]\nday=Morning\n")
+
+        class Recovered(Exception):
+            pass
+
+        errors = io.StringIO()
+        with redirect_stderr(errors), \
+             patch.object(self.adapter, "wait_for_transition_change",
+                          side_effect=[OSError("fixture read error"), Recovered()]), \
+             patch.object(self.adapter.time, "sleep", side_effect=correct_mapping) as sleep, \
+             patch.object(self.adapter.subprocess, "run", side_effect=self.setter):
+            with self.assertRaises(Recovered):
+                self.adapter.watch()
+        sleep.assert_called_once_with(300)
+        self.assertIn("waiting for a save", errors.getvalue())
+        self.assertIn("watcher failed: fixture read error; retrying in five minutes", errors.getvalue())
+        self.assertEqual(self.calls, ["Morning"])
+        self.assertEqual(self.adapter.read_transition()["consumer_ack"], "sunrise")
 
     def test_watch_retries_failed_theme_command(self):
         self.event("light", "sunrise")

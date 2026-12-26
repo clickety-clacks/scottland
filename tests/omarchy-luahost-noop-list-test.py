@@ -88,7 +88,11 @@ local function trace(label) hl.dispatch(hl.dsp.trace(label)) end
 local binding = hl.bind("SUPER+SHIFT+K", function() trace("action") end)
 local count = 0
 for _, event in ipairs({"hyprland.start", "window.active"}) do
-  hl.on(event, function() trace(event .. " first"); error("fixture failure") end)
+  hl.on(event, function()
+    trace(event .. " first")
+    if event == "hyprland.start" then hl.exec_cmd("omarchy-launch-shell") end
+  end)
+  hl.on(event, function() trace(event .. " middle"); error("fixture failure") end)
   hl.on(event, function()
     trace(event .. " second")
     if event == "window.active" then
@@ -100,6 +104,9 @@ end
 """)
     trace = root / "dispatch.log"
     hyprctl.write_text('#!/bin/sh\n[ "$1" = dispatch ] || exit 2\necho "$2" >> "$TRACE"\n')
+    shell = fake_bin / "omarchy-launch-shell"
+    shell.write_text('#!/bin/sh\necho unexpected-shell >> "$TRACE"\n')
+    shell.chmod(0o755)
     env.update(TRACE=str(trace), WAYLAND_DISPLAY="fixture")
     fifo = root / "scottland/fixture.lua.fifo"
     host = subprocess.Popen([str(lua_host)], env=env, stderr=subprocess.PIPE, text=True)
@@ -112,19 +119,22 @@ end
                            env=env, check=True, timeout=3)
         deadline = time.monotonic() + 5
         while time.monotonic() < deadline and host.poll() is None:
-            if trace.exists() and len(trace.read_text().splitlines()) >= 9:
+            if trace.exists() and len(trace.read_text().splitlines()) >= 12:
                 break
             time.sleep(0.01)
     finally:
         host.terminate()
         _, errors = host.communicate(timeout=3)
     expected = [f'hl.dsp.trace("{label}")' for label in (
-        "hyprland.start first", "hyprland.start second", "window.active first",
-        "window.active second", "action", "window.active first", "window.active second")]
+        "hyprland.start first", "hyprland.start middle", "hyprland.start second",
+        "window.active first", "window.active middle",
+        "window.active second", "action", "window.active first", "window.active middle", "window.active second")]
     expected.extend('hl.dsp.send_key_state({ key = "K", mods = "SHIFT SUPER", state = "'
                     + state + '" })' for state in ("down", "up"))
     check("callbacks continue in order and update the bind before dispatch",
           trace.exists() and trace.read_text().splitlines() == expected)
+    check("startup leaves the adapter-owned shell to the session",
+          "skipped (Scottland's session does this): omarchy-launch-shell" in errors)
     check("each failed callback is reported for its event",
           errors.count("hyprland.start handler failed") == 1 and
           errors.count("window.active handler failed") == 2, errors)
