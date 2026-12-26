@@ -103,6 +103,39 @@ cover_drag() {  # cover_drag x1 y1 x2 y2 expected-view-id; don't move a differen
   h stipc/feed_key '{"key":"KEY_LEFTMETA","state":false}'
   echo "$selected"
 }
+# bystander_check <label> <title> <mapped cards> <link's app id> <its widget view, 0 while pending>
+# Maps a window of an app no widget was launched for, checks it stays an ordinary window and no
+# widget link adopts it, then closes it.
+bystander_check() {
+  local label=$1 title=$2 cards=$3 link_app=$4 link_view=$5 i
+  (tests/headless.sh run foot --app-id scottland-test-bystander -T "$title" -W 40x10 sh -c 'exec sleep 3600' >/dev/null 2>&1 &)
+  for i in $(seq 30); do [ -n "$(view_field "$title" "v['id']")" ] && break; sleep 0.1; done
+  sleep 0.3
+  local layout model listed
+  layout=$(views); model=$(ipc scottland/widgets); listed=$(ipc window-rules/list-views)
+  printf '%s\n' "$layout" >"$artifacts/$title-layout.json"
+  printf '%s\n' "$model" >"$artifacts/$title-widgets.json"
+  check "$label an unrelated app's window maps as an ordinary window, off the rail" python3 -c '
+import json,sys
+layout,listed,title,screen_w=json.loads(sys.argv[1]),json.loads(sys.argv[2]),sys.argv[3],int(sys.argv[4])
+v=[v for v in layout["views"] if v["title"]==title]
+on_top=[l["always-on-top"] for l in listed if l["title"]==title]
+ok=len(v)==1 and not v[0]["widget"] and not v[0]["widgetized"] and not v[0]["hidden"] and \
+   v[0]["frame"]["x"]+v[0]["frame"]["width"] < screen_w-40 and on_top==[False]
+if not ok: print(f"bystander={v!r} always-on-top={on_top!r}", file=sys.stderr)
+sys.exit(0 if ok else 1)' "$layout" "$listed" "$title" "$screen_w"
+  check "$label ...and no widget link took it: cards and links unchanged" python3 -c '
+import json,sys
+layout,model,title,cards,link_app,link_view=json.loads(sys.argv[1]),json.loads(sys.argv[2]),sys.argv[3],int(sys.argv[4]),sys.argv[5],int(sys.argv[6])
+mine=[v["id"] for v in layout["views"] if v["title"]==title]
+links=model["widgets"]; link=[l for l in links if l["app_id"]==link_app]
+ok=sum(1 for v in layout["views"] if v["widget"])==cards and len(link)==1 and link[0]["widget_view"]==link_view and \
+   not any(l["widget_view"] in mine for l in links)
+if not ok: print(f"links={links!r} bystander={mine!r}", file=sys.stderr)
+sys.exit(0 if ok else 1)' "$layout" "$model" "$title" "$cards" "$link_app" "$link_view"
+  h window-rules/close-view "{\"id\": $(view_field "$title" "v['id']")}"
+  for i in $(seq 30); do [ -z "$(view_field "$title" "v['id']")" ] && break; sleep 0.1; done
+}
 
 # A test widget that never shows a window (for the launch timeout), found via SCOTTLAND_WIDGET_PATH.
 headless_dir=${SCOTTLAND_HEADLESS_DIR:-$PWD/build/headless}
@@ -314,6 +347,11 @@ ok = f['x'] >= halo and f['x'] + f['width'] + halo <= $screen_w + 1 and abs((f['
 sys.exit(0 if ok else 1)"
 tests/headless.sh run grim "$artifacts/widget-placement.png" 2>/dev/null
 
+# WG2: with every widget card already mapped, an unrelated app's window maps as an ordinary window
+# and leaves the settled card where it is.
+settled_card=$(ipc scottland/widgets | python3 -c "import json,sys; print(json.load(sys.stdin)['widgets'][0]['widget_view'])")
+bystander_check "WG2 (all cards mapped)" bystander-settled 1 foot "$settled_card"
+
 id=$(widget_id)
 check "WG9 the widget's D-Bus object exists" \
   bash -c "tests/headless.sh run busctl --user introspect org.scottland.Widgets /org/scottland/widget/$id org.scottland.Widget >/dev/null"
@@ -446,6 +484,8 @@ check "WG11 a widget with no window yet has no window process (widget_pid 0)" \
 check "WG5/WG22 (timeout) the app stays visible until a card can take its image" \
   [ "$(view_field widget-app4 "not v['hidden'] and v['widgetized']")" = True ]
 record_row3_diagnostics
+# WG2: while this card is still pending, an unrelated app's window is not taken for it.
+bystander_check "WG2 (card pending, scope)" bystander-pending 0 scottland-test-sleeper 0
 sleep 11
 check "WG5 (timeout) the app's window is restored after 8 s" \
   [ "$(view_field widget-app4 "not v['hidden'] and not v['widgetized']")" = True ]
@@ -1238,6 +1278,38 @@ stop_test_watcher_group "$watcher" "$session_dir" "$display" || exit 1
 watcher=
 SCOTTLAND_WIDGET_SCOPE=0 tests/headless.sh start --widgets >/dev/null || { echo "couldn't restart headless Scottland"; exit 1; }
 h wayfire/set-config-options '{"scottland/sounds":false}'
+# WG2/WG4 without scopes: the card is adopted by descent from its launch and placed at the drop.
+(tests/headless.sh run foot -T descend-app -W 40x10 sh -c 'exec sleep 3600' >/dev/null 2>&1 &)
+sleep 1.5
+read -r ax ay aw ah <<<"$(view_field descend-app "round(f['x']), round(f['y']), round(f['width']), round(f['height'])")"
+drop_y=$((ay + ah / 2))
+super_drag $((ax + aw / 2)) $drop_y $((screen_w - 8)) $drop_y
+sleep 2.5
+descend_model=$(ipc scottland/widgets); descend_views=$(views)
+printf '%s\n' "$descend_model" >"$artifacts/descend-widgets.json"
+printf '%s\n' "$descend_views" >"$artifacts/descend-layout.json"
+check "WG2/WG4 (no scope) the card is adopted by descent, at 100%, at the drop point on the rail" python3 -c '
+import json,sys
+model,layout,screen_w,drop_y=json.loads(sys.argv[1]),json.loads(sys.argv[2]),int(sys.argv[3]),int(sys.argv[4])
+links=[w for w in model["widgets"] if w["title"]=="descend-app" or w["app_id"]=="foot"]
+cards=[v for v in layout["views"] if links and v["id"]==links[0]["widget_view"] and v["widget"]]
+ok=len(links)==1 and len(cards)==1
+if ok:
+    f=cards[0]["frame"]
+    ok=round(cards[0]["applied_scale"],2)==1.0 and f["x"]>=21.3 and f["x"]+f["width"]+21.3<=screen_w+1 and \
+       f["x"]+f["width"]>=screen_w-40 and abs(f["y"]+f["height"]/2-drop_y)<6
+if not ok: print(f"links={links!r} cards={cards!r}", file=sys.stderr)
+sys.exit(0 if ok else 1)' "$descend_model" "$descend_views" "$screen_w" "$drop_y"
+descend_launcher=$(python3 -c 'import json,sys; w=json.load(sys.stdin)["widgets"]; print(w[0]["launcher_pid"] if w else "")' <<<"$descend_model")
+check "WG5 (no scope) ...its launch runs outside any scope" \
+  bash -c "[ -n '$descend_launcher' ] && ! grep -q 'scottland-widget-' /proc/$descend_launcher/cgroup"
+descend_card=$(python3 -c 'import json,sys; w=json.load(sys.stdin)["widgets"]; print(w[0]["widget_view"] if w else 0)' <<<"$descend_model")
+bystander_check "WG2 (all cards mapped, no scope)" bystander-settled-noscope 1 foot "$descend_card"
+id=$(widget_id)
+bus call org.scottland.Widgets "/org/scottland/widget/$id" org.scottland.Widget Restore >/dev/null 2>&1
+sleep 1.5
+h window-rules/close-view "{\"id\": $(view_field descend-app "v['id']")}"
+sleep 1
 (tests/headless.sh run foot --app-id scottland-test-sleeper -T fallback-app -W 40x10 sh -c 'exec sleep 3600' >/dev/null 2>&1 &)
 sleep 1.5
 read -r ax ay aw ah <<<"$(view_field fallback-app "round(f['x']), round(f['y']), round(f['width']), round(f['height'])")"
@@ -1246,7 +1318,9 @@ sleep 1
 first=$(ipc scottland/widgets | python3 -c "import json,sys; w=json.load(sys.stdin)['widgets']; print(w[0]['launcher_pid'] if w else '')")
 check "WG5 (no scope) the widget runs outside any scope" \
   bash -c "[ -n '$first' ] && ! grep -q 'scottland-widget-' /proc/$first/cgroup"
-sleep 11.5
+# WG2: a pending card without a scope (descent only) doesn't take an unrelated app's window.
+bystander_check "WG2 (card pending, no scope)" bystander-pending-noscope 0 scottland-test-sleeper 0
+sleep 10
 check "WG5 (no scope) its first process, which ignored SIGTERM, was ended" \
   bash -c "! kill -0 '$first' 2>/dev/null || grep -q '^State:.*Z' /proc/$first/status"
 check "WG5 (no scope) the app's window is back" [ "$(view_field fallback-app "not v['hidden']")" = True ]
