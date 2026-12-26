@@ -1,0 +1,109 @@
+#!/usr/bin/env bash
+# Run on a fleet submission client with the same runner and revision settings
+# as tools/setup-subproject. Supply the normal platform and reservation options.
+set -euo pipefail
+usage='Usage: tests/journeys/subproject-setup discovery | {core|omarchy|custom} PLATFORM [OPTIONS...]'
+profile=${1:?"$usage"}
+shift
+repo=$(cd -- "$(dirname -- "$0")/../.." && pwd)
+setup="$repo/tools/setup-subproject"
+scratch=$(mktemp -d "$repo/.subproject-test.XXXXXXXX")
+trap 'rm -rf -- "$scratch"' EXIT
+if [[ $profile == discovery || $profile == omarchy ]]; then
+  # Run checkout-wide setup in a disposable clone to keep contributor files intact.
+  export SCOTTLAND_REVISION
+  SCOTTLAND_REVISION=$(git -C "$repo" rev-parse --verify "${SCOTTLAND_REVISION:-HEAD}^{commit}")
+  git clone -q --shared "$repo" "$scratch/checkout"
+  checkout_setup="$scratch/checkout/tools/setup-subproject"
+  env -u SCOTTLAND_VM_FIXTURES -u SCOTTLAND_CANDIDATE_REVISION "$checkout_setup"
+  git -C "$scratch/checkout" status --porcelain --untracked-files=all > "$scratch/status"
+  if [[ -s $scratch/status ]]; then cat "$scratch/status" >&2; exit 1; fi
+  for component in core omarchy; do
+    harness="$scratch/checkout/$component/org-e2e"
+    test -x "$harness/run"
+    test -x "$harness/journey.sh"
+    test -s "$harness/native-input.tar"
+  done
+
+  adapter="$scratch/checkout/omarchy/org-e2e"
+  printf '\n# local adapter journey edit\n' >> "$adapter/journey.sh"
+  cp "$adapter/journey.sh" "$scratch/edited-adapter"
+  # Discovery alone needs only staging values. A VM run uses the caller's reservation.
+  if [[ $profile == discovery ]]; then
+    export SCOTTLAND_VM_FIXTURES=${SCOTTLAND_VM_FIXTURES:-/fixtures/discovery}
+    export SCOTTLAND_CANDIDATE_REVISION=${SCOTTLAND_CANDIDATE_REVISION:-0123456789abcdef0123456789abcdef01234567}
+  fi
+  "$checkout_setup"
+  cmp "$scratch/edited-adapter" "$adapter/journey.sh"
+  for component in core omarchy; do
+    harness="$scratch/checkout/$component/org-e2e"
+    # Compare the staged command with the same component explicitly selected.
+    "$checkout_setup" "$scratch/reference/$component"
+    tar -xOf "$harness/native-input.tar" invoke > "$scratch/discovered-command"
+    tar -xOf "$scratch/reference/$component/org-e2e/native-input.tar" invoke > "$scratch/explicit-command"
+    cmp "$scratch/discovered-command" "$scratch/explicit-command"
+  done
+  tar -xOf "$adapter/native-input.tar" invoke > "$scratch/configured-command"
+  grep -Fq -- "$SCOTTLAND_VM_FIXTURES" "$scratch/configured-command"
+  grep -Fq -- "$SCOTTLAND_CANDIDATE_REVISION" "$scratch/configured-command"
+  if [[ $profile == discovery ]]; then
+    cd "$scratch/checkout"
+    git config user.name 'Setup journey'
+    git config user.email 'setup@example.invalid'
+    # A caller may supply a separate revision for the built-in native suites.
+    if [[ ! -f tests/journeys/run ]]; then
+      git restore --source="$SCOTTLAND_REVISION" --staged --worktree -- tests/journeys/run
+      git commit -qm 'Include the selected native suite entry'
+    fi
+    component='components/extensions/example'
+    entry="$component/tests/e2e/run"
+    mkdir -p "$component/tests/e2e"
+    printf '%s\n' '#!/bin/sh' 'set -eu' 'test -f core/INVARIANTS.md' \
+      'cat components/extensions/example/message > "$ORG_E2E_WORK/component-result"' > "$entry"
+    chmod +x "$entry"
+    echo 'committed component' > "$component/message"
+    git add -- "$component"
+    git commit -qm 'Declare a native component'
+    unset SCOTTLAND_REVISION
+    test ! -e "$component/org-e2e"
+
+    # Exercise the real build trigger and checkout-local hooks; skip compilation.
+    env -u SCOTTLAND_VM_FIXTURES -u SCOTTLAND_CANDIDATE_REVISION \
+      make -o plugin -o tools test-hooks
+    harness="$PWD/$component/org-e2e"
+    test -x "$harness/run"
+    export ORG_E2E_WORK="$scratch/component-work" ORG_E2E_INPUTS="$harness/inputs"
+    mkdir "$ORG_E2E_WORK"
+    cp "$harness/native-input.tar" "$ORG_E2E_WORK/"
+    bash "$harness/journey.sh"
+    cmp "$component/message" "$ORG_E2E_WORK/component-result"
+    exit 0
+  fi
+fi
+(( $# )) || { echo "Supply the platform for org-e2e/run" >&2; exit 2; }
+project="$scratch/new component/$profile"
+case "$profile" in
+  core|omarchy) args=("$project") ;;
+  custom)
+    args=("$project" -- bash -c '
+      set -eu
+      test "$#" -eq 2
+      test "$1" = "two words"
+      test "$2" = "*.py"
+      exec bash tests/build-config-test.sh
+    ' native "two words" '*.py')
+    ;;
+  *) echo "Choose core, omarchy or custom" >&2; exit 2 ;;
+esac
+
+"$setup" "${args[@]}"
+harness="$project/org-e2e"
+test -x "$harness/run"
+test -x "$harness/journey.sh"
+printf '\n# contributor journey edit\n' >> "$harness/journey.sh"
+cp "$harness/journey.sh" "$scratch/original-journey"
+"$setup" "${args[@]}"
+cmp "$scratch/original-journey" "$harness/journey.sh"
+git -C "$repo" check-ignore -q -- "$harness/native-input.tar"
+if [[ $profile == omarchy ]]; then harness=$adapter; fi
+sh "$harness/run" "$@"

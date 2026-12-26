@@ -183,7 +183,12 @@ hooks:
 # The same, inside this checkout (build/hooks), for its headless test sessions only
 # (tests/headless.sh): test sessions of different checkouts on one machine never run each other's
 # helpers, and the user's own session is untouched.
-test-hooks: plugin tools
+# Fleet contributor builds prepare each declared component before the native checks.
+ifneq ($(or $(ORG_E2E_RUNNER),$(shell command -v org-e2e)),)
+fleet_setup := setup
+endif
+
+test-hooks: $(fleet_setup) plugin tools
 	$(MAKE) --no-print-directory hooks HOOKS_DIR=$(CURDIR)/build/hooks
 
 dev-uninstall:
@@ -197,3 +202,7 @@ package:
 
 clean:
 	rm -rf build packaging/arch/{src,pkg,*.pkg.tar.*}
+
+.PHONY: setup
+setup:
+	tools/setup-subproject
