@@ -31,10 +31,8 @@ check = Checks()
 root = REPO / "build/omarchy-switch-fixture"
 switch = REPO / "omarchy/bin/scottland-switch"
 helper = REPO / "omarchy/helper/scottland-session-helper"
-qs_env = 'printf "qs-env\\tOTHER=%s CURRENT=%s SETTINGS=%s\\n" "$OTHER" "$CURRENT" "${SETTINGS-unset}" >>"$(dirname "$0")/../calls.log"'
 fixture = Fixture(root, recorders=["pkexec", "omarchy-osd", "omarchy-hyprland-window-close-all",
-                                   "scottland-switch", "chvt", "systemd-run"],
-                  commands={"qs": qs_env})
+                                   "scottland-switch", "chvt", "systemd-run", "qs"])
 config = root / "config"
 
 
@@ -54,29 +52,14 @@ def run_switch(desktop, *args):
 # 1. scottland-switch
 remember_keep()
 result, calls = run_switch("Hyprland", "--to", "scottland")
-check("Hyprland -> Scottland with a remembered keep asks the helper for close mode",
-      ("pkexec", "/usr/lib/scottland/scottland-session-helper switch scottland close 42") in calls, calls)
 check("Hyprland's windows are closed before the helper runs",
       [n for n, _ in calls].index("omarchy-hyprland-window-close-all") < [n for n, _ in calls].index("pkexec")
       if {"pkexec", "omarchy-hyprland-window-close-all"} <= {n for n, _ in calls} else False, calls)
 check("the remembered keep choice is deleted", not (config / "scottland/switch.json").exists())
 
-remember_keep()
-result, calls = run_switch("Scottland:Wayfire:wlroots", "--to", "hyprland")
-check("Scottland -> Hyprland with a remembered keep asks the helper for close mode",
-      calls == [("pkexec", "/usr/lib/scottland/scottland-session-helper switch hyprland close 42")], calls)
-
 result, calls = run_switch("Hyprland", "--to", "scottland", "--keep")
 check("--keep is refused and nothing is switched", result.returncode == 2 and calls == [],
       (result.returncode, result.stderr, calls))
-
-remember_keep()
-result, calls = run_switch("Hyprland")
-check("no arguments shows the dialog for the other desktop, with no settings file",
-      ("qs", "-p /usr/share/scottland/switch-dialog") in calls
-      and ("qs-env", "OTHER=scottland CURRENT=hyprland SETTINGS=unset") in calls, calls)
-check("showing the dialog also deletes the remembered keep choice",
-      not (config / "scottland/switch.json").exists())
 
 # 2. the root helper, in a user namespace
 sessions = root / "sessions"

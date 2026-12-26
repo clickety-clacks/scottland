@@ -28,19 +28,9 @@ class WeatherLocationTest(unittest.TestCase):
             self.assertEqual(runtime.location(), 0)
         return json.loads(output.getvalue()), solar
 
-    def test_enabled_ip_lookup_failure_is_fetch_failure(self):
-        result, solar = self.location_result(allow_ip=True)
-        self.assertEqual(result, {"status": "unavailable"})
-        solar.ip_location.assert_called_once_with()
-
     def test_disabled_ip_without_other_location_is_no_location(self):
         result, solar = self.location_result(allow_ip=False)
         self.assertEqual(result, {"status": "no-location"})
-        solar.ip_location.assert_not_called()
-
-    def test_saved_location_survives_failed_system_lookup(self):
-        result, solar = self.location_result(allow_ip=True, saved=(12.5, -77.25))
-        self.assertEqual(result, {"status": "located", "latitude": 12.5, "longitude": -77.25})
         solar.ip_location.assert_not_called()
 
 

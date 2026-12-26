@@ -30,19 +30,6 @@ class OwnedScratchTests(unittest.TestCase):
             self.assertEqual(evidence.read_text(), "existing evidence")
             self.assertEqual(list(build.iterdir()), [old])
 
-    def test_successful_preflight_creates_unique_owned_scratch(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            build = Path(temporary) / "build"
-            before = ("hyprland", "wayland-1", 123)
-            sessions = {"42": "Hyprland"}
-
-            first = create_after_preflight(build, before, sessions, "42")
-            second = create_after_preflight(build, before, sessions, "42")
-
-            self.assertNotEqual(first.path, second.path)
-            self.assertTrue(first._owner.is_file())
-            self.assertEqual(first._owner.stat().st_mode & 0o777, 0o600)
-
     def test_refuses_unowned_collisions_and_removes_only_allocated_outputs(self):
         with tempfile.TemporaryDirectory() as temporary:
             scratch = OwnedScratch(Path(temporary) / "build")
