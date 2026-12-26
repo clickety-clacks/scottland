@@ -59,7 +59,8 @@ def journey(directory):
     )
     address = str(directory / 'socket')
     env = dict(os.environ, WAYFIRE_SOCKET=address, XDG_CONFIG_HOME=str(directory),
-               SCOTTLAND_HOOKS=str(directory), SCOTTLAND_SESSION_DIR=str(directory))
+               XDG_STATE_HOME=str(directory / "state"), SCOTTLAND_HOOKS=str(directory),
+               SCOTTLAND_SESSION_DIR=str(directory))
     with socket.socket(socket.AF_UNIX) as server:
         server.bind(address)
         server.listen()
