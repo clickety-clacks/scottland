@@ -342,6 +342,10 @@ check "WG10 a progress-only update keeps the badge" \
 sleep 4
 check "WG11 data the app published reaches its widget" \
   [ "$(bus get-property org.scottland.Widgets "/org/scottland/widget/$id" org.scottland.Widget Data)" = 's "{\"unread\": 4}"' ]
+check "WG9 the published mailbox is saved under its widget unit" \
+  hrun python3 -c 'import json, sys
+data = json.load(open(sys.argv[1]))["data"]
+assert json.loads(data[sys.argv[2]]) == {"unread": 4}' "$state_dir/service-owned.json" "$unit"
 check "WG12 the app learns it's widgetized (GetState from its own process tree)" \
   grep -q "^bd true " "$artifacts/app-state.txt"
 check "WG11 a process that isn't the app can't publish for it" \
@@ -389,6 +393,10 @@ check "WG5 ...and the widget is gone (dismissed, not closed)" \
   [ "$(views | python3 -c "import json,sys; print(sum(1 for v in json.load(sys.stdin)['views'] if v['widget']))")" = 0 ]
 check "WG12 StateChanged told the app it's back (not widgetized)" grep -q "StateChanged (uint32 $app_pid, false" "$signals"
 check "WG9 the widget's state files are gone" headless_path_absent "$state_dir/$unit.json"
+check "WG9 restoring the window discards its saved mailbox" \
+  hrun python3 -c 'import json, sys
+assert sys.argv[2] not in json.load(open(sys.argv[1]))["data"]' "$state_dir/service-owned.json" "$unit"
+
 
 # WG5: closing the widget closes the app's window.
 read -r ax ay aw ah <<<"$(view_field widget-app "round(f['x']), round(f['y']), round(f['width']), round(f['height'])")"
@@ -803,7 +811,31 @@ sleep 1.5
 check "WG16 Super+M a third time: the card again" [ "$(card_width)" = "$wide" ]
 # Its text was never shown before: it must still be measured (its title is longer than mini-app's).
 check "WG16 ...the new one too, with its title" [ "$(card2_width)" -ge "$wide" ]
-h window-rules/close-view "{\"id\": $(view_field mini2-app "v['id']")}"
+mini_id=$(view_field mini-app "v['id']")
+mini2_id=$(view_field mini2-app "v['id']")
+check "WG9 the second card has its own D-Bus object before close" \
+  [ "$(bus get-property org.scottland.Widgets "/org/scottland/widget/$mini2_id" org.scottland.Widget Title)" = 's "mini2-app"' ]
+h window-rules/close-view "{\"id\": $mini2_id}"
+check "WG9 closing one card removes its object and leaves the other callable" \
+  hrun python3 - "$mini_id" "$mini2_id" <<'PYBUS'
+import subprocess
+import sys
+import time
+
+service = ["busctl", "--user"]
+name = "org.scottland.Widgets"
+keep, removed = ("/org/scottland/widget/" + wid for wid in sys.argv[1:])
+deadline = time.monotonic() + 8
+while True:
+    paths = subprocess.check_output(service + ["--list", "tree", name], text=True).splitlines()
+    if keep in paths and removed not in paths:
+        break
+    if time.monotonic() >= deadline:
+        sys.exit(f"expected {keep} present and {removed} absent, got {paths}")
+    time.sleep(0.1)
+title = subprocess.check_output(service + ["get-property", name, keep, "org.scottland.Widget", "Title"], text=True)
+assert title.strip() == 's "mini-app"', title
+PYBUS
 h window-rules/close-view "{\"id\": $(view_field mini-app "v['id']")}"
 sleep 2
 
