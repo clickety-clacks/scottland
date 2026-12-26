@@ -39,23 +39,9 @@ static void record(void *unused, enum wl_protocol_logger_type direction,
     pid_t pid;
     wl_client_get_credentials(wl_resource_get_client(message->resource), &pid, NULL, NULL);
     if (direction == WL_PROTOCOL_LOGGER_REQUEST &&
-        !strcmp(interface, "zwp_virtual_keyboard_v1")) {
-        uint32_t id = wl_resource_get_id(message->resource);
-        if (!strcmp(name, "keymap"))
-            fprintf(stderr, "clipboard-test %d map %u %u\n", pid,
-                    id, y_position(args[1].h, args[2].u));
-        else if (!strcmp(name, "key"))
-            fprintf(stderr, "clipboard-test %d vk-key %u %u %u\n", pid,
-                    id, args[1].u, args[2].u);
-        else if (!strcmp(name, "modifiers"))
-            fprintf(stderr, "clipboard-test %d vk-mods %u %u %u %u %u\n", pid,
-                    id, args[0].u, args[1].u, args[2].u, args[3].u);
-    } else if (direction == WL_PROTOCOL_LOGGER_EVENT &&
-               !strcmp(interface, "zwlr_data_control_source_v1") && !strcmp(name, "send")) {
-        fprintf(stderr, "clipboard-test %d transfer\n", pid);
-    } else if (direction == WL_PROTOCOL_LOGGER_REQUEST &&
-               !strcmp(interface, "wl_display") && !strcmp(name, "sync")) {
-        fprintf(stderr, "clipboard-test %d sync\n", pid);
+        !strcmp(interface, "zwp_virtual_keyboard_v1") && !strcmp(name, "keymap")) {
+        fprintf(stderr, "clipboard-test %d map %u %u\n", pid,
+                wl_resource_get_id(message->resource), y_position(args[1].h, args[2].u));
     } else if (direction == WL_PROTOCOL_LOGGER_REQUEST &&
                !strcmp(interface, "zwp_virtual_keyboard_manager_v1") &&
                !strcmp(name, "create_virtual_keyboard")) {

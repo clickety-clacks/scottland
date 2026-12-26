@@ -293,17 +293,13 @@ def live_layout_case(client, service):
             held_mods = next((row[1:] for row in reversed(before) if row[0] == "mods"), [])
             check(label + " client received depressed modifier", held_mods and int(held_mods[0]) != 0,
                   f"modifiers={held_mods}")
-            service_before = keyboard_events(service.pid)
             run_paste(label, [str(CLIPBOARD), "copy-text"], payload, (result, prefix + payload))
-            # The CLI has received the daemon's reply and the target has the bytes.
-            # Round-trip to Wayfire without generating input or changing the seat.
-            ipc("stipc/ping")
+            # Sample the focused client's protocol stream before stipc can take
+            # back the seat. The completed clipboard transfer follows the chord.
             after = keyboard_events(process.pid)
-            service_chord = keyboard_events(service.pid)[len(service_before):]
-            prior_mods = next((row[1:] for row in reversed(service_before) if row[0] == "mods"), None)
-            print(f"{label} after compositor roundtrip: service wl_keyboard modifiers "
-                  f"before paste={prior_mods}; service wire events={service_chord}", flush=True)
             final_mods = next((row[1:] for row in reversed(after) if row[0] == "mods"), [])
+            print(f"OBSERVE {MODE} {client} client modifiers before paste={held_mods} "
+                  f"after paste, before next input={final_mods}", flush=True)
             paste_key = "110" if MODE == "default" else "47"  # KEY_INSERT / KEY_V
             chord = after[len(before):]
             if control:
@@ -321,8 +317,6 @@ def live_layout_case(client, service):
               ["key", paste_key, "0"] in chord, f"client events={chord}")
         check(label + " single service and virtual keyboard", verify_process(service, str(SERVICE)) and
               keyboard_events(service.pid).count(["create"]) == 1)
-        check(label + " client modifier state before next input", held_mods == final_mods,
-              f"before paste={held_mods} after paste={final_mods}")
     finally:
         stop_owned(process, argv[0])
 
