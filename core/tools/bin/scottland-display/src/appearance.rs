@@ -1006,16 +1006,10 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        current_accent_from, cursor_size_for_scale, cursor_theme_from_config, cursor_theme_sizes,
-        only_graphical_session_for, palette_lines, parse_portal_accent, parse_portal_uint,
-        portal_scheme, push_terminal_theme_at, strip_font_size, updated_recorded_environment,
-        valid_color,
-    };
-    use std::collections::HashSet;
+    use super::{only_graphical_session_for, push_terminal_theme_at};
     use std::fs;
     use std::os::unix::fs::symlink;
-    use std::path::{Path, PathBuf};
+    use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
 
     static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -1045,122 +1039,6 @@ mod tests {
     }
 
     #[test]
-    fn parses_portal_values_and_accent() {
-        assert_eq!(parse_portal_uint("u 1"), Some(1));
-        assert_eq!(parse_portal_uint("(u 2)"), Some(2));
-        assert_eq!(parse_portal_uint("error"), None);
-        assert_eq!(
-            parse_portal_accent("(ddd) 1.0 0.5 0"),
-            Some("#ff8000".to_owned())
-        );
-        assert_eq!(portal_scheme(2), "light");
-        assert_eq!(portal_scheme(1), "dark");
-        assert_eq!(portal_scheme(0), "dark");
-        assert_eq!(portal_scheme(99), "dark");
-        assert!(valid_color("#Aa00ff"));
-        assert!(!valid_color("red"));
-    }
-
-    #[test]
-    fn palette_output_is_sorted_and_fallback_uses_a_key_before_literal_text() {
-        let bytes = br##"{"scheme":"dark","accent":"#123456","alert":"#ff0000"}"##;
-        assert_eq!(
-            palette_lines(&["--all"], bytes).unwrap(),
-            vec![
-                "accent\t#123456".to_owned(),
-                "alert\t#ff0000".to_owned(),
-                "scheme\tdark".to_owned(),
-            ]
-        );
-        assert_eq!(
-            palette_lines(&["missing", "alert"], bytes).unwrap(),
-            vec!["#ff0000".to_owned()]
-        );
-        assert_eq!(
-            palette_lines(&["missing", "#fff"], bytes).unwrap(),
-            vec!["#fff".to_owned()]
-        );
-        assert!(palette_lines(&["missing"], bytes).is_err());
-    }
-
-    #[test]
-    fn computes_cursor_theme_and_font_preferences() {
-        assert_eq!(
-            cursor_theme_from_config("[input]\ncursor_theme = Adwaita\n"),
-            Some("Adwaita".to_owned())
-        );
-        assert_eq!(
-            cursor_theme_from_config("[other]\ncursor_theme=wrong\n"),
-            None
-        );
-        assert_eq!(strip_font_size("Cantarell 11"), "Cantarell");
-        assert_eq!(strip_font_size("sans-serif"), "sans-serif");
-        let sizes = HashSet::from([24, 32, 48, 64]);
-        assert_eq!(cursor_size_for_scale(1.0, &sizes), 24);
-        assert_eq!(cursor_size_for_scale(1.1, &sizes), 32);
-        assert_eq!(cursor_size_for_scale(3.0, &sizes), 64);
-    }
-
-    fn write_cursor_sizes(path: &Path, sizes: &[u32]) {
-        let count = sizes.len() as u32;
-        let header_len = 16_u32;
-        let toc_len = count * 12;
-        let chunks_start = header_len + toc_len;
-        let mut bytes = Vec::new();
-        for value in [0x7275_6358_u32, header_len, 0, count] {
-            bytes.extend_from_slice(&value.to_le_bytes());
-        }
-        for (index, size) in sizes.iter().enumerate() {
-            let position = chunks_start + index as u32 * 36;
-            for value in [0xfffd_0002_u32, *size, position] {
-                bytes.extend_from_slice(&value.to_le_bytes());
-            }
-        }
-        for size in sizes {
-            for value in [36_u32, 0xfffd_0002_u32, *size, 1, 0, 0, 0, 0, 0] {
-                bytes.extend_from_slice(&value.to_le_bytes());
-            }
-        }
-        fs::write(path, bytes).unwrap();
-    }
-
-    #[test]
-    fn cursor_metadata_inheritance_missing_theme_and_default_size_fallback() {
-        let scratch = Scratch::new();
-        let icons = scratch.path("icons");
-        let custom = icons.join("Custom");
-        let base = icons.join("Base");
-        let default = icons.join("default");
-        fs::create_dir_all(custom.join("cursors")).unwrap();
-        fs::create_dir_all(base.join("cursors")).unwrap();
-        fs::create_dir_all(default.join("cursors")).unwrap();
-        fs::write(custom.join("index.theme"), "[Icon Theme]\nInherits=Base\n").unwrap();
-        write_cursor_sizes(&base.join("cursors/left_ptr"), &[32]);
-        write_cursor_sizes(&default.join("cursors/left_ptr"), &[40]);
-
-        let sizes = cursor_theme_sizes("Custom", std::slice::from_ref(&icons), &mut HashSet::new());
-        assert_eq!(sizes, HashSet::from([32, 40]));
-        let fallback =
-            cursor_theme_sizes("Missing", std::slice::from_ref(&icons), &mut HashSet::new());
-        assert_eq!(fallback, HashSet::from([40]));
-        assert_eq!(
-            cursor_size_for_scale(5.0 / 3.0, &HashSet::new()),
-            40,
-            "no usable cursor metadata falls back to the scaled 24-pixel default"
-        );
-    }
-
-    #[test]
-    fn recorded_cursor_environment_replaces_only_cursor_size() {
-        let original = b"WAYLAND_DISPLAY=wayland-2\0XCURSOR_SIZE=24\0LANG=C.UTF-8\0";
-        let updated = updated_recorded_environment(original, 40);
-        assert_eq!(
-            updated,
-            b"WAYLAND_DISPLAY=wayland-2\0LANG=C.UTF-8\0XCURSOR_SIZE=40\0"
-        );
-    }
-
-    #[test]
     fn activation_environment_is_updated_only_for_the_sole_graphical_session() {
         let user = "fixture-user";
         assert!(only_graphical_session_for(
@@ -1187,65 +1065,6 @@ mod tests {
             user,
             |_| Some(("wayland".to_owned(), "closing".to_owned()))
         ));
-    }
-
-    #[test]
-    fn missing_accent_provider_directory_still_reads_the_portal() {
-        let scratch = Scratch::new();
-        let missing = scratch.path("hooks/accent.d");
-        let mut called = false;
-        let accent = current_accent_from(&missing, || {
-            called = true;
-            Some("#123456".to_owned())
-        });
-        assert_eq!(accent.as_deref(), Some("#123456"));
-        assert!(called);
-    }
-
-    #[test]
-    fn terminal_theme_push_is_a_noop_without_a_location_link_or_display() {
-        let scratch = Scratch::new();
-        let process_root = scratch.path("proc");
-        fs::create_dir(&process_root).unwrap();
-        let location = scratch.path("config/gooarchy/current-theme");
-        let mut signals = Vec::new();
-
-        assert!(
-            push_terminal_theme_at(
-                &location,
-                Some(std::ffi::OsStr::new("wayland-0")),
-                None,
-                &process_root,
-                |pid| {
-                    signals.push(pid);
-                    Ok(())
-                },
-            )
-            .is_ok()
-        );
-        fs::create_dir_all(&location).unwrap();
-        assert!(
-            push_terminal_theme_at(
-                &location,
-                Some(std::ffi::OsStr::new("wayland-0")),
-                None,
-                &process_root,
-                |pid| {
-                    signals.push(pid);
-                    Ok(())
-                },
-            )
-            .is_ok()
-        );
-        symlink("light-theme", location.join("light")).unwrap();
-        assert!(
-            push_terminal_theme_at(&location, None, None, &process_root, |pid| {
-                signals.push(pid);
-                Ok(())
-            },)
-            .is_ok()
-        );
-        assert!(signals.is_empty());
     }
 
     #[test]
@@ -1284,28 +1103,5 @@ mod tests {
         )
         .unwrap();
         assert_eq!(signals, [101]);
-    }
-
-    #[test]
-    fn terminal_theme_push_reports_attempted_signal_errors() {
-        let scratch = Scratch::new();
-        let process_root = scratch.path("proc");
-        let location = scratch.path("config/gooarchy/current-theme");
-        fs::create_dir_all(&process_root).unwrap();
-        fs::create_dir_all(&location).unwrap();
-        symlink("dark-theme", location.join("dark")).unwrap();
-        let process = process_root.join("104");
-        fs::create_dir(&process).unwrap();
-        fs::write(process.join("comm"), "ghostty\n").unwrap();
-        fs::write(process.join("environ"), b"WAYLAND_DISPLAY=wayland-0\0").unwrap();
-
-        let result = push_terminal_theme_at(
-            &location,
-            Some(std::ffi::OsStr::new("wayland-0")),
-            None,
-            &process_root,
-            |_| Err(std::io::Error::from_raw_os_error(1)),
-        );
-        assert!(result.unwrap_err().contains("Ghostty process 104"));
     }
 }

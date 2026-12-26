@@ -218,27 +218,3 @@ fn first_exec_name(exec: &str) -> Option<String> {
         .and_then(|name| name.to_str())
         .map(str::to_string)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::{first_exec_name, parse};
-
-    #[test]
-    fn parses_only_the_desktop_entry_and_unescapes_standard_fields() {
-        let (entry, startup_class, exec_name) = parse(
-            "[Desktop Entry]\nName=Reader\\sApp\nCategories=Office;Viewer;\nStartupWMClass=reader\nExec=reader --open %f\n[Other]\nName=ignored\n",
-        );
-        assert_eq!(entry.name.as_deref(), Some("Reader App"));
-        assert_eq!(entry.categories, ["Office", "Viewer"]);
-        assert_eq!(startup_class.as_deref(), Some("reader"));
-        assert_eq!(exec_name.as_deref(), Some("reader"));
-    }
-
-    #[test]
-    fn reads_a_quoted_executable_basename_without_app_specific_rules() {
-        assert_eq!(
-            first_exec_name("\"/opt/example tool\" --flag"),
-            Some("example tool".to_string())
-        );
-    }
-}

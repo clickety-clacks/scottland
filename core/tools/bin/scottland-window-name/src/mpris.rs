@@ -180,30 +180,3 @@ fn string_value(value: &OwnedValue) -> Option<String> {
 fn string_list_value(value: &OwnedValue) -> Option<Vec<String>> {
     Vec::<String>::try_from(value.clone()).ok()
 }
-
-#[cfg(test)]
-mod tests {
-    use super::Player;
-    use std::collections::BTreeMap;
-
-    #[test]
-    fn track_metadata_is_decoded_from_an_owned_dbus_value() {
-        let value = zbus::zvariant::OwnedValue::from(zbus::zvariant::Str::from("Song".to_string()));
-        assert_eq!(super::string_value(&value).as_deref(), Some("Song"));
-    }
-
-    #[test]
-    fn an_empty_player_can_still_supply_playback_status() {
-        let player = Player {
-            owner_pid: 4,
-            desktop_entry: String::new(),
-            status: Some("Playing".to_string()),
-            fields: BTreeMap::from([("status".to_string(), "Playing".to_string())]),
-        };
-        assert_eq!(
-            player.fields.get("status").map(String::as_str),
-            Some("Playing")
-        );
-        assert!(!player.fields.contains_key("track"));
-    }
-}

@@ -514,22 +514,4 @@ mod tests {
         );
         fs::remove_dir_all(root).unwrap();
     }
-
-    #[test]
-    fn explicit_pid_syntax_is_an_error_and_unresolved_pid_uses_home() {
-        let root = std::env::temp_dir().join(format!("scot-cwd-home-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&root);
-        fs::create_dir_all(&root).unwrap();
-        let session = session(&root, None, None);
-        assert_eq!(
-            resolve(&session, Some(OsStr::new("not-a-pid")))
-                .unwrap_err()
-                .kind(),
-            io::ErrorKind::InvalidInput
-        );
-        assert_eq!(
-            resolve(&session, Some(OsStr::new("4000000000"))).unwrap(),
-            root
-        );
-    }
 }

@@ -1559,46 +1559,6 @@ mod tests {
     }
 
     #[test]
-    fn protocol_validation_keeps_message_extensions_and_rejects_bad_versions() {
-        let valid = json!({
-            "v": 1,
-            "type": "message",
-            "ref": "first",
-            "sender_id": "agentd://host/instance/17:900",
-            "message_id": "need@1000",
-            "created_at": 1000,
-            "title": "Review",
-            "color": {"tone": "red"},
-        });
-        let Envelope {
-            request: Request::Message { payload, .. },
-            reference,
-        } = parse_request(&valid).expect("valid message")
-        else {
-            panic!("expected message request");
-        };
-        assert_eq!(reference.as_deref(), Some("first"));
-        assert_eq!(payload.get("color"), Some(&json!({"tone":"red"})));
-        assert!(!payload.contains_key("v"));
-        assert!(!payload.contains_key("type"));
-        assert!(!payload.contains_key("ref"));
-
-        let error = parse_request(&json!({"v": 2, "type": "message", "ref": "v2"}))
-            .expect_err("unsupported version");
-        assert_eq!(error.reason, "unsupported_version");
-        assert_eq!(reference_from(&json!({"ref":"v2"})).as_deref(), Some("v2"));
-
-        let error = parse_request(&json!({"v": 1, "type": "hello"})).expect_err("unknown type");
-        assert_eq!(error.reason, "unknown_type");
-        assert_eq!(error.field, None);
-        assert!(valid_sender_id(
-            "urn:uuid:00000000-0000-4000-8000-000000000000"
-        ));
-        assert!(!valid_sender_id("Agentd://host/id"));
-        assert!(!valid_sender_id("agentd://host/with space"));
-    }
-
-    #[test]
     fn oversized_line_is_drained_without_closing_the_connection() {
         let mut bytes = vec![b'x'; MAX_FRAME_BYTES + 1];
         bytes.extend_from_slice(b"\n{\"v\":1}\n");

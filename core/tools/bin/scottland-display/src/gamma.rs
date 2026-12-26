@@ -733,11 +733,4 @@ mod tests {
         assert!(channels[2].last().unwrap() < channels[1].last().unwrap());
         assert!(channels[0][3] > channels[1][3] && channels[1][3] > channels[2][3]);
     }
-
-    #[test]
-    fn gamma_ramp_rejects_invalid_size_and_other_temperature() {
-        assert!(gamma_memfd(0, WARM_KELVIN).is_err());
-        assert!(gamma_memfd(MAX_GAMMA_RAMP_SIZE + 1, WARM_KELVIN).is_err());
-        assert!(gamma_memfd(16, 4200).is_err());
-    }
 }

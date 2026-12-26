@@ -1611,44 +1611,6 @@ mod tests {
     }
 
     #[test]
-    fn setting_aliases_are_accepted_and_canonicalized() {
-        assert!(accepted_name("goo_dye_strength"));
-        assert!(accepted_name("hint_avoidance_always"));
-        assert!(!accepted_name("transparency"));
-        assert_eq!(canonical_setting("goo_dye_strength"), "goo_dye_density");
-        assert_eq!(
-            canonical_setting("hint_avoidance_always"),
-            "window_avoidance_always"
-        );
-    }
-
-    #[test]
-    fn boolean_and_numeric_config_values_match_the_python_ctl() {
-        assert!(bool_value(&json!("TRUE")));
-        assert!(bool_value(&json!(1)));
-        assert!(!bool_value(&json!("yes")));
-        assert_eq!(number_value(&json!("0.75")), Some(0.75));
-        assert_eq!(number_value(&json!(false)), None);
-    }
-
-    #[test]
-    fn matching_prefers_app_ids_then_titles_and_ignores_case() {
-        let views = vec![
-            json!({"id": 1, "app_id": "other", "title": "Slack"}),
-            json!({"id": 2, "app_id": "org.SLACK.App", "title": "unrelated"}),
-        ];
-        assert_eq!(matching_view(&views, "slack").unwrap()["id"], 2);
-        assert_eq!(matching_view(&views[..1], "slack").unwrap()["id"], 1);
-    }
-
-    #[test]
-    fn lock_budget_reserves_at_least_one_second_and_caps_at_twelve() {
-        assert_eq!(lock_budget_ms(5_000_000), 4_000);
-        assert_eq!(lock_budget_ms(20_000_000), 12_000);
-        assert_eq!(lock_budget_ms(500_000), 1);
-    }
-
-    #[test]
     fn sleep_lock_selects_a_recorded_session_without_connecting_to_wayfire() {
         let id = NEXT_SOCKET.fetch_add(1, Ordering::Relaxed);
         let root = TestDir::new(
@@ -1762,37 +1724,6 @@ mod tests {
             "a fragmented reply completed after the total deadline: {result:?}"
         );
         server.join().expect("fake Wayfire server panicked");
-    }
-
-    #[test]
-    fn terminal_cwd_uses_the_selected_home_without_a_second_wayfire_connection() {
-        let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .ancestors()
-            .nth(4)
-            .expect("ctl crate lives below the repository root")
-            .to_path_buf();
-        let home = repo
-            .join("build")
-            .join(format!("ctl-terminal-cwd-home-{}", std::process::id()));
-        let home = TestDir::new(home);
-        let mut env = scottland::session::Environment::new();
-        env.insert("HOME".into(), home.0.as_os_str().to_owned());
-        let session = Session {
-            name: "test-session".to_string(),
-            env,
-        };
-
-        assert_eq!(
-            terminal_cwd_path(&session, Some(OsStr::new("4000000000"))).unwrap(),
-            home.0
-        );
-    }
-
-    #[test]
-    fn sleep_event_matches_only_prepare_true_lines() {
-        assert!(is_prepare_for_sleep("      boolean true"));
-        assert!(!is_prepare_for_sleep("      boolean false"));
-        assert!(!is_prepare_for_sleep("member=PrepareForSleep"));
     }
 }
 

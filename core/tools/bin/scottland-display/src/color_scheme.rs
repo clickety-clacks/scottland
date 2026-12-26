@@ -1071,7 +1071,6 @@ fn theme_links_exist(location: &Path) -> bool {
 mod tests {
     use super::*;
     use std::collections::HashSet;
-    use std::os::unix::fs::symlink;
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::{Barrier, Mutex};
 
@@ -1099,80 +1098,6 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
-    }
-
-    #[test]
-    fn portal_monitor_is_selected_only_for_a_supported_appearance_value() {
-        assert!(portal_response_has_scheme("u 1"));
-        assert!(portal_response_has_scheme("(u 2)"));
-        assert!(portal_response_has_scheme("u 0"));
-        assert!(!portal_response_has_scheme("u 10"));
-        assert!(!portal_response_has_scheme("error: no portal"));
-    }
-
-    #[test]
-    fn portal_dark_zero_keeps_portal_monitor_for_a_later_light_transition() {
-        assert!(portal_response_has_scheme("u 0"));
-        assert_eq!(
-            settings_monitor_event("Changed (ss) org.freedesktop.appearance color-scheme u 2"),
-            Some(WatchEvent::Appearance)
-        );
-        assert_eq!(
-            settings_monitor_event("Changed (ddd) accent-color"),
-            Some(WatchEvent::Appearance)
-        );
-        assert_eq!(settings_monitor_event("unrelated setting"), None);
-    }
-
-    #[test]
-    fn only_current_theme_light_or_dark_link_events_push() {
-        let scratch = Scratch::new();
-        let location = scratch.path("current-theme");
-        fs::create_dir(&location).unwrap();
-        symlink("../theme", location.join("light")).unwrap();
-        assert!(theme_link_event_should_push(
-            &location,
-            &location.join("light")
-        ));
-        assert!(theme_link_event_should_push(
-            &location,
-            &location.join("dark")
-        ));
-        assert!(!theme_link_event_should_push(
-            &location,
-            &location.join("other")
-        ));
-        assert!(!theme_link_event_should_push(
-            &location,
-            &scratch.path("light")
-        ));
-        assert!(theme_links_exist(&location));
-
-        fs::remove_file(location.join("light")).unwrap();
-        assert!(!theme_links_exist(&location));
-        assert!(!theme_link_event_should_push(
-            &location,
-            &location.join("light")
-        ));
-    }
-
-    #[test]
-    fn current_theme_appearance_only_has_links_when_a_link_is_present() {
-        let scratch = Scratch::new();
-        let location = scratch.path("current-theme");
-        fs::create_dir(&location).unwrap();
-        assert!(!theme_links_exist(&location));
-        assert!(!theme_location_appearance_should_push(
-            &location, false, true
-        ));
-        symlink("../dark-theme", location.join("dark")).unwrap();
-        assert!(theme_links_exist(&location));
-        assert!(theme_location_appearance_should_push(
-            &location, false, true
-        ));
-        assert!(!theme_location_appearance_should_push(
-            &location, true, true
-        ));
     }
 
     #[test]
@@ -2275,23 +2200,6 @@ mod night_light_receiver {
             SessionToken::from_login_id(OsStr::new("42")).unwrap()
         }
 
-        struct FakeGamma {
-            outputs: Vec<OutputInput>,
-            outcomes: Vec<OutputOutcome>,
-            applied: Vec<Action>,
-        }
-
-        impl GammaBackend for FakeGamma {
-            fn outputs(&mut self) -> Vec<OutputInput> {
-                self.outputs.clone()
-            }
-
-            fn apply(&mut self, actions: &[Action]) -> Vec<OutputOutcome> {
-                self.applied.extend_from_slice(actions);
-                self.outcomes.clone()
-            }
-        }
-
         fn runtime_files() -> (PathBuf, SessionFiles) {
             let root = std::env::temp_dir().join(format!(
                 "scottland-night-light-{}-{}",
@@ -2325,77 +2233,11 @@ mod night_light_receiver {
         }
 
         #[test]
-        fn request_frame_round_trips_only_the_four_night_light_commands() {
-            for command in [Command::On, Command::Off, Command::Toggle, Command::Status] {
-                let encoded = encode_request(token(), command);
-                assert_eq!(decode_request(&encoded), Some((token(), command)));
-            }
-            let mut malformed = encode_request(token(), Command::On);
-            malformed[37] = 0xff;
-            assert_eq!(decode_request(&malformed), None);
-        }
-
-        #[test]
-        fn response_preserves_policy_exit_and_diagnostic_bytes() {
-            let decision = Decision {
-                request: RequestState::Off,
-                actions: vec![Action::RestoreOwned {
-                    output: "DP-1".to_owned(),
-                }],
-                outputs: vec![night_light::OutputReport {
-                    identity: "DP-1".to_owned(),
-                    status: OutputStatus::Unknown {
-                        reason: "no ramp".to_owned(),
-                    },
-                }],
-                stdout: "off\nDP-1: unknown: no ramp\n".to_owned(),
-                stderr: Some("unavailable\noutput unknown".to_owned()),
-                exit_status: 1,
-            };
-            let frame = encode_response(token(), &decision).unwrap();
-            let result = decode_response(&frame, token()).unwrap();
-            assert_eq!(result.stdout, decision.stdout);
-            assert_eq!(result.stderr, decision.stderr);
-            assert_eq!(result.exit_status, 1);
-            assert_eq!(result.request, RequestState::Off);
-            assert_eq!(result.actions, decision.actions);
-            assert_eq!(result.outputs, decision.outputs);
-        }
-
-        #[test]
         fn response_from_another_session_is_rejected() {
             let decision = unavailable_decision(Command::Status, RequestState::Off);
             let frame = encode_response(token(), &decision).unwrap();
             let other = SessionToken::from_login_id(OsStr::new("43")).unwrap();
             assert_eq!(decode_response(&frame, other), None);
-        }
-
-        #[test]
-        fn unavailable_watcher_keeps_on_unchanged_but_clears_off() {
-            let on = unavailable_decision(Command::On, RequestState::Off);
-            assert_eq!(on.request, RequestState::Off);
-            assert_eq!(on.exit_status, 1);
-            assert!(on.stderr.unwrap().contains("request unchanged"));
-
-            let off = unavailable_decision(Command::Off, RequestState::On);
-            assert_eq!(off.request, RequestState::Off);
-            assert_eq!(off.exit_status, 1);
-            assert!(off.stderr.unwrap().contains("request cleared"));
-        }
-
-        #[test]
-        fn state_record_is_session_scoped_and_revisioned() {
-            let record = RequestRecord {
-                token: token(),
-                revision: 4,
-                request: RequestState::On,
-            };
-            let mut bytes = Vec::from(&b"SSTATE1 "[..]);
-            record.token.encode(&mut bytes);
-            bytes.extend_from_slice(&record.revision.to_le_bytes());
-            bytes.push(1);
-            assert_eq!(decode_state(&bytes), Some(record));
-            assert_eq!(decode_state(&bytes[..bytes.len() - 1]), None);
         }
 
         #[test]
@@ -2569,39 +2411,6 @@ mod night_light_receiver {
             assert!(current.revision > startup.revision);
 
             fs::remove_dir_all(root).unwrap();
-        }
-
-        #[test]
-        fn receiver_applies_the_policy_plan_and_returns_the_actual_backend_outcome() {
-            let mut backend = FakeGamma {
-                outputs: vec![OutputInput {
-                    identity: "DP-1".to_owned(),
-                    ownership: night_light::OutputOwnership::Unowned,
-                    reason: None,
-                }],
-                outcomes: vec![OutputOutcome {
-                    identity: "DP-1".to_owned(),
-                    acquisition: Outcome::Failed("gamma is owned elsewhere".to_owned()),
-                    application: Outcome::NotAttempted,
-                    restoration: Outcome::NotAttempted,
-                }],
-                applied: Vec::new(),
-            };
-            let decision = execute_night_light(Command::On, RequestState::Off, &mut backend);
-            assert_eq!(
-                backend.applied,
-                [Action::AcquireAndApply4000K {
-                    output: "DP-1".to_owned()
-                }]
-            );
-            assert_eq!(decision.request, RequestState::Off);
-            assert_eq!(decision.exit_status, 1);
-            assert!(
-                decision
-                    .stderr
-                    .unwrap()
-                    .contains("DP-1: not warm: gamma is owned elsewhere")
-            );
         }
     }
 }

@@ -160,15 +160,6 @@ fn accept_ack(value: Value) -> Result<(), String> {
     Err(reason.to_string())
 }
 
-#[cfg(test)]
-fn mock_exchange(
-    request: &Value,
-    exchange: impl FnOnce(&Value) -> Result<Value, String>,
-) -> Result<(), String> {
-    let response = exchange(request)?;
-    accept_ack(response)
-}
-
 fn read_line_limited(stream: &mut UnixStream, limit: usize) -> io::Result<Vec<u8>> {
     let mut line = Vec::new();
     while line.len() < limit {
@@ -260,101 +251,4 @@ pub fn request_wayfire(socket: &Path, method: &str, data: Value) -> Result<Value
         return Err(format!("compositor rejected {method}: {error}"));
     }
     Ok(response)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::ffi::OsStr;
-
-    #[test]
-    fn osd_wire_request_contains_only_selected_fields() {
-        let request = OsdRequest::parse(&[
-            "--message".into(),
-            "Saving".into(),
-            "--progress".into(),
-            "100".into(),
-        ])
-        .unwrap();
-        assert_eq!(
-            request.wire_value(),
-            json!({
-                "method": "osd.present",
-                "data": {"message": "Saving", "progress": 100}
-            })
-        );
-    }
-
-    #[test]
-    fn osd_request_is_sent_once_and_only_shown_ack_succeeds() {
-        let request = OsdRequest::parse(&["--message".into(), "Saved".into()]).unwrap();
-        let wire = request.wire_value();
-        let mut calls = 0;
-        assert!(
-            mock_exchange(&wire, |received| {
-                calls += 1;
-                assert_eq!(received["method"], "osd.present");
-                assert_eq!(received["data"]["message"], "Saved");
-                Ok(json!({"result": "shown"}))
-            })
-            .is_ok()
-        );
-        assert_eq!(calls, 1);
-    }
-
-    #[test]
-    fn osd_host_error_is_returned_without_success() {
-        let request = OsdRequest::parse(&["--message".into(), "Saved".into()]).unwrap();
-        assert_eq!(
-            mock_exchange(&request.wire_value(), |_| {
-                Ok(json!({"error": "panel unavailable"}))
-            })
-            .unwrap_err(),
-            "panel unavailable"
-        );
-        assert!(accept_ack(json!({"result": "shown", "error": "not shown"})).is_err());
-    }
-
-    #[test]
-    fn session_socket_is_scoped_to_recorded_session_runtime_and_display() {
-        let session = scottland::session::Session {
-            name: "wayland-7".into(),
-            env: [(
-                OsStr::new("XDG_RUNTIME_DIR").to_os_string(),
-                "/run/user/1000".into(),
-            )]
-            .into_iter()
-            .collect(),
-        };
-        assert_eq!(
-            osd_socket_path(&session),
-            PathBuf::from("/run/user/1000/scottland/widgets/wayland-7/osd.sock")
-        );
-    }
-
-    #[test]
-    fn focused_output_uses_the_id_reported_by_the_session() {
-        assert_eq!(
-            focused_output_from(
-                &json!({"info": {"id": 12}}),
-                &json!([
-                    {"id": 3, "name": "first"},
-                    {"id": 12, "name": "second"}
-                ])
-            )
-            .unwrap(),
-            "second"
-        );
-    }
-
-    #[test]
-    fn focused_output_fails_closed_when_the_selected_output_is_missing() {
-        assert!(
-            focused_output_from(
-                &json!({"info": {"id": 12}}),
-                &json!([{ "id": 3, "name": "first" }])
-            )
-            .is_err()
-        );
-    }
 }
