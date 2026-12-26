@@ -313,10 +313,10 @@ def live_layout_case(client, service):
         observe(label + " input after release", result, held + b"z")
         check(label + " paste chord delivered", ["key", paste_key, "1"] in chord and
               ["key", paste_key, "0"] in chord, f"client events={chord}")
-        check(label + " client modifier state before next input", held_mods == final_mods,
-              f"before paste={held_mods} after paste={final_mods}")
         check(label + " single service and virtual keyboard", verify_process(service, str(SERVICE)) and
               keyboard_events(service.pid).count(["create"]) == 1)
+        check(label + " client modifier state before next input", held_mods == final_mods,
+              f"before paste={held_mods} after paste={final_mods}")
     finally:
         stop_owned(process, argv[0])
 
