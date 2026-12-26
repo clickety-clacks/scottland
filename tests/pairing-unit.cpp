@@ -2,6 +2,7 @@
 #include "alt-mode.hpp"
 #include "pairing.hpp"
 #include <cmath>
+#include <cstdint>
 #include <iostream>
 #include <vector>
 using namespace scottland::windowing;
@@ -59,6 +60,22 @@ int main()
     reset(1); mode.letter('s', 1000); mode.release('s', 1050); mode.letter('s', 1100); mode.release('s', 1351);
     check(moves == std::vector<S>{periphery} && solos.empty(),
         "a second release past the delay is a second tap, the next cycle step");
+
+    reset(1);
+    mode.letter('s', 1000);
+    mode.release('s', 1050);
+    mode.release('a', 1400);
+    mode.letter('s', 1450);
+    mode.release('s', 1500);
+    check(moves == std::vector<S>{periphery}, "an unrelated release cannot extend the repeat interval");
+
+    reset(1);
+    mode.letter('s', UINT32_MAX - 100);
+    mode.release('s', UINT32_MAX - 40);
+    mode.letter('s', 99);
+    mode.release('s', 139); // 180 ms after the first release, across timestamp wrap.
+    check(moves == std::vector<S>{widget}, "release-based repeat timing survives the monotonic timestamp wrap");
+
     std::cout << passed << " passed, " << failed << " failed\n";
     return failed ? 1 : 0;
 }
