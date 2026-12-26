@@ -3,4 +3,4 @@ packaging/arch/src/
 packaging/arch/pkg/
 packaging/arch/*.pkg.tar.*
 __pycache__/
-org-e2e/native-input.tar
+**/org-e2e/native-input.tar
