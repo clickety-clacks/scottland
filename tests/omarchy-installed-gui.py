@@ -6,6 +6,12 @@ Run on an allocated x86_64 KVM host: python3 tests/omarchy-installed-gui.py
 has the image/, candidate/ and fixtures/ inputs of omarchy-vm-release-check.
 The guest needs grim, ffmpeg and tesseract with English data. The run changes
 only the guest's clock, graphical session and user settings.
+
+With --flavorings ARCHIVE --flavorings-revision COMMIT, a third result is
+recorded after O35 and O18 are saved: the Flavorings source archive is
+installed with make install, its make test-installed runs, and a real key
+press and left click in a fullscreen terminal read the installed theme CLI
+and session defaults. Its failure never changes the O18 or O35 results.
 """
 import argparse
 import csv
@@ -212,17 +218,59 @@ print(mode, boundary, int(at.timestamp()))"""
     return history
 
 
+def flavorings(machine, out, archive):
+    observations = {}
+    machine.send([archive, HERE / "omarchy-flavorings-terminal.py"], "~/flavorings")
+    work = machine.run('printf %s "$HOME/flavorings"')
+    observations["install"] = machine.run(
+        "cd ~/flavorings && mkdir source && tar -xzf " + shlex.quote(archive.name)
+        + " -C source && cd source && sudo make install 2>&1")
+    observations["test_installed"] = machine.run("cd ~/flavorings/source && make test-installed 2>&1", timeout=900)
+    terminal = shlex.join(["python3", work + "/omarchy-flavorings-terminal.py", work])
+    # The unit does not inherit this shell's environment, so scottland-exec
+    # runs inside it to reach the graphical session.
+    machine.run(shlex.join(["systemd-run", "--user", "--collect", "--unit=flavorings-gui",
+                            "/usr/bin/scottland-exec", "--", "foot", "--fullscreen", "--app-id=flavorings.gui",
+                            "--title=Flavorings session settings", "sh", "-c", terminal]))
+    machine.wait("visible Flavorings terminal",
+                 "test -e ~/flavorings/keyboard-ready && scottland-exec -- scottland-ctl windows | grep -F flavorings.gui", 40)
+    machine.shot("Flavorings-before-input")
+    machine.keys("t")
+    machine.wait("theme displayed after keyboard input", "test -e ~/flavorings/pointer-ready", 20)
+    machine.shot("Flavorings-keyboard-theme")
+    # The window is fullscreen, so the centre of the tablet lands inside it.
+    machine.qmp(("input-send-event", {"events": [{"type": "abs", "data": {"axis": axis, "value": 16384}}
+                                                 for axis in ("x", "y")]}))
+    for down in (True, False):
+        machine.qmp(("input-send-event", {"events": [{"type": "btn", "data": {"down": down, "button": "left"}}]}))
+    machine.wait("installed defaults displayed after pointer click", "test -s ~/flavorings/inputs.json", 20)
+    raw = subprocess.check_output(machine.command("cat ~/flavorings/inputs.json"))
+    (out / "Flavorings-inputs.json").write_bytes(raw)
+    observations["inputs"] = json.loads(raw)
+    machine.shot("Flavorings-pointer-defaults")
+    return observations
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--fixture", type=Path, required=True)
     parser.add_argument("--source-sha", required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--flavorings", type=Path, help="Flavorings source archive (.tar.gz)")
+    parser.add_argument("--flavorings-revision", help="commit the Flavorings archive was made from")
     args = parser.parse_args()
+    if bool(args.flavorings) != bool(args.flavorings_revision):
+        parser.error("--flavorings and --flavorings-revision go together")
     base = args.fixture.resolve()
     out = args.output.resolve()
     out.mkdir(parents=True)
     report = {"installer_revision": args.source_sha, "driver_sha256": release.digest(Path(__file__)),
               "results": {key: {"status": "not_run"} for key in ("O18", "O35")}}
+    if args.flavorings:
+        report["flavorings"] = {"revision": args.flavorings_revision,
+                                "archive_sha256": release.digest(args.flavorings.resolve())}
+        report["results"]["Flavorings"] = {"status": "not_run"}
+    result_file = out / "result.json"
     try:
         image = base / "image"
         subprocess.run(["sha256sum", "-c", "SHA256SUMS"], cwd=image, check=True)
@@ -257,13 +305,27 @@ def main():
                         report["results"][name] = {"status": "fail", "error": str(err)}
                         with contextlib.suppress(Exception):
                             machine.shot(name + "-failure")
+                # Save O35 and O18 before Flavorings changes the guest.
+                result_file.write_text(json.dumps(report, indent=2) + "\n")
+                (out / "O18-O35-result.json").write_text(json.dumps(report, indent=2) + "\n")
+                if args.flavorings:
+                    try:
+                        report["results"]["Flavorings"] = {
+                            "status": "pass", "observations": flavorings(machine, out, args.flavorings.resolve())}
+                    except Exception as err:
+                        report["results"]["Flavorings"] = {"status": "fail", "error": str(err)}
+                        with contextlib.suppress(Exception):
+                            report["results"]["Flavorings"]["terminal_error"] = machine.run(
+                                "cat ~/flavorings/terminal-error.txt", check=False)
+                        with contextlib.suppress(Exception):
+                            machine.shot("Flavorings-failure")
             finally:
                 machine.stop()
     except Exception as err:
         report["setup_error"] = str(err)
         raise
     finally:
-        (out / "result.json").write_text(json.dumps(report, indent=2) + "\n")
+        result_file.write_text(json.dumps(report, indent=2) + "\n")
     return int(any(item["status"] != "pass" for item in report["results"].values()))
 
 
