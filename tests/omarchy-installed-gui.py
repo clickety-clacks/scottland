@@ -102,6 +102,31 @@ def notification(machine, out):
     return {"shell": json.loads(owner), "pointer": [x, y], "before_click_ns": before_click, **observed}
 
 
+def install_sunlight(machine):
+    # The stock README route installs core and the adapter. Sunlight is an
+    # optional split package in the same signed release fixture.
+    return machine.run(r"""set -euo pipefail
+        read -r _ version < <(pacman -Q scottland)
+        cd ~/release/candidate
+        archive=$(jq -er --arg name "scottland-sunlight-$version-any.pkg.tar.zst" '
+            .files | keys | map(select(split("/")[-1] == $name)) |
+            if length == 1 then first else error("expected one matching Sunlight archive") end
+        ' manifest.json)
+        printf '[options]\nArchitecture = auto\nLocalFileSigLevel = Required TrustedOnly\n' > ~/gui-test/sunlight.conf
+        sudo /usr/bin/pacman --config ~/gui-test/sunlight.conf -U --noconfirm "$archive" >&2
+        pacman -Qo /usr/lib/scottland/libexec/scottland-solar-theme
+        pacman -Qo /usr/lib/scottland/autostart.d/07-solar-theme
+        sha256sum "$archive" "$archive.sig"
+    """)
+
+
+def restart_session(machine):
+    old = machine.run("pgrep -u \"$USER\" -x wayfire")
+    machine.run("sudo systemctl restart display-manager")
+    machine.wait("new Scottland compositor", f'pid=$(pgrep -u "$USER" -x wayfire) && test "$pid" != {shlex.quote(old)} && scottland-exec -- omarchy-shell shell ping', 150)
+    return {"compositor_before": old, "compositor_after": machine.run('pgrep -u "$USER" -x wayfire')}
+
+
 def wallpaper(machine, out):
     # Use the equator at a fixed longitude. Move the VM just before each
     # boundary, then let the installed timer expire as the guest clock ticks.
@@ -110,6 +135,9 @@ def wallpaper(machine, out):
     machine.run("""mkdir -p ~/.config/scottland
 printf '[solar]\\nenabled=true\\nallow_ip=false\\nlocation_set=true\\nlatitude=0\\nlongitude=0\\n' > ~/.config/scottland/solar.ini.new
 mv ~/.config/scottland/solar.ini.new ~/.config/scottland/solar.ini""")
+    # Start a fresh graphical login so its normal autostart loads the newly
+    # installed scheduler with the enabled guest configuration.
+    restart_session(machine)
     history = []
 
     def period(mode, expected_boundary=None):
@@ -176,10 +204,7 @@ print(mode, boundary, int(at.timestamp()))"""
     displayed("light", "restored-light")
     # Restart the graphical login in this guest. Verify a different
     # compositor before sampling, so a stale pre-restart frame cannot pass.
-    old = machine.run("pgrep -u \"$USER\" -x wayfire")
-    machine.run("sudo systemctl restart display-manager")
-    machine.wait("new Scottland compositor", f'pid=$(pgrep -u "$USER" -x wayfire) && test "$pid" != {shlex.quote(old)} && scottland-exec -- omarchy-shell shell ping', 150)
-    history.append({"compositor_before": old, "compositor_after": machine.run('pgrep -u "$USER" -x wayfire')})
+    history.append(restart_session(machine))
     period("light")
     displayed("light", "restarted-light")
     tick("dark")
@@ -225,6 +250,8 @@ def main():
                 machine.wait("install proof window to close", "! pgrep -f '[f]oot --app-id=scottland.release.proof'", 120)
                 for name, journey in [("O35", notification), ("O18", wallpaper)]:
                     try:
+                        if name == "O18":
+                            report["sunlight_install"] = install_sunlight(machine)
                         report["results"][name] = {"status": "pass", "observations": journey(machine, out)}
                     except Exception as err:
                         report["results"][name] = {"status": "fail", "error": str(err)}
