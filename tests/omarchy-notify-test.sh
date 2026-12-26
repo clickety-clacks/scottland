@@ -9,6 +9,7 @@ cat >"$t/bin/omarchy-shell" <<STUB
 #!/bin/sh
 [ -n "\${OMARCHY_PATH:-}" ] || { echo "OMARCHY_PATH is not set" >&2; exit 1; }
 case "\$*" in
+  "shell summon omarchy.reminders {}") : >"$t/reminder-request" ;;
   "notifications ping") exit 0 ;;
   "-q omarchy.indicators refresh") exit 0 ;;
 esac
@@ -49,7 +50,9 @@ check "O35 a shell that stops responding is a failure" "$(run dismiss Omarchy)" 
 reset; echo off >"$t/reply"
 check "O35 dnd-toggle prints the new state" "$(run dnd-toggle)" "off exit 0"
 reset
-check "O35 reminder-ui opens the shell's reminder panel" "$(run reminder-ui)" "exit 0"
+reminder_result=$(run reminder-ui)
+check "O35 reminder-ui opens the shell's reminder panel" \
+  "$reminder_result $(test -f "$t/reminder-request" && echo requested)" "exit 0 requested"
 check "O35 glyph-hint names the shell's glyph hint" "$(run glyph-hint X)" "omarchy-glyph exit 0"
 check "O35 action-route carries the buttons, Settings among them" \
   "$(run action-route click 1 true button Open 1 true button Settings 2 touch /tmp/s)" \
