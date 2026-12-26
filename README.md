@@ -412,9 +412,12 @@ the selected Git revision, creates a harness alongside each component, and
 stages its native command to run from the repository root. Component names
 may include nested directories. Other directories are left alone.
 
-Run `tools/setup-subproject` with no arguments during fleet checkout setup to
-prepare the separate Core and Omarchy source roots. You can prepare these harnesses before reserving a VM. Use `tests/journeys/run setup` for the checkout-local compositor
-build.
+Checkout setup, `tests/journeys/run setup`, runs `make test-hooks`. When the
+shared runner is available, that build first runs `tools/setup-subproject` with
+no arguments to prepare the Core, Omarchy and declared component harnesses.
+You can prepare these harnesses before reserving a VM. Use
+`tests/journeys/run stage` only for a separate portable Sunlight submission
+without the local compositor build.
 
 Use `tools/setup-subproject DIRECTORY` on a fleet submission client to
 create a directory and stage its end-to-end harness from committed source.
