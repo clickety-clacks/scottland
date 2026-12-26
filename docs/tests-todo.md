@@ -64,7 +64,6 @@ compositor counts do not measure native unit peak or establish PID headroom.
 | `tests/solar-test.py`: "Geoclue has priority" was `check(..., True)` (the mock that raises on an IP lookup still guards it) | Assert the Geoclue location is what reached `apply` | suite row | Low |
 | Wall-clock gates: `hint-avoidance-hang-test` (solve < 4 ms; now printed), `peek-strip-test` G (every refresh ≤ 2 ms; now printed) | P8 as a performance lane: avoidance refresh and slice cost under a real drag, plus tint-layer render cost after r4 acceptance, with machine, renderer, build type, load, warm-up and sample count recorded. The functional checks that settled drags stop solving and IPC stays responsive remain | Top 5; suite rows | Medium |
 | `tests/peek-unit.cpp` slice calibration block (units per ms) | A benchmark that measures units/ms and reports what `peek_slice_units` costs on the machine, outside the unit run | peek-unit row | Low |
-| `tests/rail-make-room-unit.cpp`: the fuzz check required exactly 600,000 solves (its own loop count) | Nothing: the properties stay checked and the count is still printed as solves | rail-pause row; Top 14 | — |
 
 ## Weak checks still in place
 
@@ -128,8 +127,6 @@ compositor counts do not measure native unit peak or establish PID headroom.
 
 ### Low
 
-- `peek-unit` "every no_room window has no strip anywhere" samples the first three windows on an
-  8 px grid; say so or use an exact reference. (window-peek-strip row)
 - `goo-strip-test`'s dry-content precondition defaults to passing when the field is missing.
   (suite row)
 - `goo-watercolor-test` compares the same PNG bytes twice (`read_bytes` or `cmp`); decode pixels.
