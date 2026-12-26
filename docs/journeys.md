@@ -24,10 +24,9 @@ the version suite replaces that directory. Both suites write `result.json`.
 The release suite also writes `receipt.json` and returns 2 for an incomplete
 run. Invoke them on a provisioned VM test runner.
 
-On a fleet submission client, set `ORG_E2E_RUNNER` to the shared scaffold
-executable. With that setting, `tests/journeys/run setup` also initializes a
+On a fleet submission client, put the shared `org-e2e` controller on `PATH`
+or set `ORG_E2E_RUNNER` to its path. When the controller is available, `tests/journeys/run setup` also initializes a
 fresh guest submission under this checkout's `build/`. Use
 `tests/journeys/run stage` for submission without a local Wayfire build.
 Run the printed command to exercise the committed revision's portable Sunlight
-suites in the disposable Linux guest. The revision and invocation appear in
-the guest log. The compositor journeys require the Wayfire test environment.
+suites in the disposable Linux guest. The shared runner prints the staged revision in the guest log. The compositor journeys require the Wayfire test environment.

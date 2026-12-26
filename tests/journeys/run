@@ -30,11 +30,17 @@ if (($#)); then usage >&2; exit 2; fi
 
 cd "$repo"
 case "$command" in
-  setup)
-    if [[ -n ${ORG_E2E_RUNNER:-} ]]; then tests/journeys/stage; fi
-    exec make test-hooks
+  setup|stage)
+    runner=${ORG_E2E_RUNNER:-$(command -v org-e2e || :)}
+    if [[ -n $runner || $command == stage ]]; then
+      : "${runner:?Set ORG_E2E_RUNNER or add org-e2e to PATH}"
+      mkdir -p build
+      project=$(mktemp -d "$PWD/build/fleet-journey.XXXXXXXX")
+      python3 "$runner" setup "$project" --repo "$PWD" --rev HEAD -- tests/journeys/run sunlight
+      printf 'Run: sh %q linux\n' "$project/org-e2e/run"
+    fi
+    if [[ $command == setup ]]; then exec make test-hooks; fi
     ;;
-  stage) exec tests/journeys/stage ;;
   clipboard) export SCOTTLAND_HEADLESS_ISOLATION=1; exec tests/clipboard-paste-fallback-test.sh ;;
   window-tint) export I=tint; exec tests/driver.sh ;;
   window-hints) export I=acceptance; exec tests/driver.sh ;;
