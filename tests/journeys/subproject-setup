@@ -2,13 +2,32 @@
 # Run on a fleet submission client with the same runner and revision settings
 # as tools/setup-subproject. Supply the normal platform and reservation options.
 set -euo pipefail
-profile=${1:?Usage: tests/journeys/subproject-setup core|omarchy|custom PLATFORM [OPTIONS...]}
+profile=${1:?Usage: tests/journeys/subproject-setup discovery | {core|omarchy|custom} PLATFORM [OPTIONS...]}
 shift
-(( $# )) || { echo "Supply the platform for org-e2e/run" >&2; exit 2; }
 repo=$(cd -- "$(dirname -- "$0")/../.." && pwd)
 setup="$repo/tools/setup-subproject"
 scratch=$(mktemp -d "$repo/.subproject-test.XXXXXXXX")
 trap 'rm -rf -- "$scratch"' EXIT
+if [[ $profile == discovery ]]; then
+  # Run checkout-wide setup in a disposable clone to keep contributor files intact.
+  export SCOTTLAND_REVISION
+  SCOTTLAND_REVISION=$(git -C "$repo" rev-parse --verify "${SCOTTLAND_REVISION:-HEAD}^{commit}")
+  git clone -q --shared "$repo" "$scratch/checkout"
+  checkout_setup="$scratch/checkout/tools/setup-subproject"
+  "$checkout_setup"
+  for component in core omarchy; do
+    harness="$scratch/checkout/$component/org-e2e"
+    test -x "$harness/run"
+    test -x "$harness/journey.sh"
+    # Compare the staged command with the same component explicitly selected.
+    "$checkout_setup" "$scratch/reference/$component"
+    tar -xOf "$harness/native-input.tar" invoke > "$scratch/discovered-command"
+    tar -xOf "$scratch/reference/$component/org-e2e/native-input.tar" invoke > "$scratch/explicit-command"
+    cmp "$scratch/discovered-command" "$scratch/explicit-command"
+  done
+  exit 0
+fi
+(( $# )) || { echo "Supply the platform for org-e2e/run" >&2; exit 2; }
 project="$scratch/new component/$profile"
 case "$profile" in
   core|omarchy) args=("$project") ;;
