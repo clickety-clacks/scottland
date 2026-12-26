@@ -1,0 +1,85 @@
+name: E2E PR 370 Goo reduction (temporary)
+
+# Temporary evidence workflow for the Goo reduction change. Not for merge.
+on:
+  push:
+    branches:
+      - e2e/pr370-goo-reduction-hosted
+
+permissions:
+  contents: read
+
+jobs:
+  goo:
+    name: goo ${{ matrix.product }} gles=${{ matrix.gles || 'default' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {product: head, gles: ''}
+          - {product: head, gles: '2'}
+          - {product: baseline, gles: ''}
+          - {product: baseline, gles: '2'}
+          - {product: mutant-first-level, gles: ''}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Select product source
+        run: |
+          case "${{ matrix.product }}" in
+            head) ;;
+            baseline) git checkout cf6b12d005963993f336b85c155aefafdd16fd2c -- core/plugin/src/goo-renderer.cpp ;;
+            mutant-first-level)
+              grep -q 'program.uniform1i("uFirst", input == &first);' core/plugin/src/goo-renderer.cpp
+              sed -i 's/program.uniform1i("uFirst", input == &first);/program.uniform1i("uFirst", 0);/' core/plugin/src/goo-renderer.cpp ;;
+          esac
+          git diff --stat
+          sha256sum core/plugin/src/goo-renderer.cpp
+      - name: Prepare compositor environment
+        run: |
+          docker pull archlinux:base-devel
+          base_ref="$(docker image inspect archlinux:base-devel --format '{{index .RepoDigests 0}}')"
+          docker build --pull --build-arg CI_UID="$(id -u)" --build-arg BASE_REF="$base_ref" --tag scottland-checks:compositor - <<'DOCKERFILE'
+          ARG BASE_REF
+          FROM ${BASE_REF}
+          ARG CI_UID
+          RUN pacman -Syu --noconfirm --needed \
+                archlinux-keyring bubblewrap dbus foot gdk-pixbuf2 git glm grim gtk4 gtk4-layer-shell hyprland imagemagick inotify-tools jq \
+                libglvnd libinput libxkbcommon lua mesa meson ninja pkgconf python python-cairo python-dbus python-gobject \
+                quickshell rust shadow vulkan-headers wayfire wayland wayland-protocols wf-recorder wlroots0.20 cairo \
+            && useradd --uid "$CI_UID" --gid 0 --create-home ci \
+            && install -d -m 0700 -o ci -g 0 "/run/user/$CI_UID"
+          DOCKERFILE
+      - name: Run Goo journeys
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          docker run --rm --privileged --user "$(id -u):$(id -g)" \
+            --env HOME=/home/ci --env XDG_RUNTIME_DIR="/run/user/$(id -u)" \
+            --env SCOTTLAND_HEADLESS_ISOLATION=1 --env SCOTTLAND_TEST_GOO_GLES="${{ matrix.gles }}" \
+            --volume "$GITHUB_WORKSPACE:/work" --workdir /work \
+            scottland-checks:compositor bash -uo pipefail -c '
+              mkdir -m 700 -p "$XDG_RUNTIME_DIR"
+              git config --global --add safe.directory /work
+              make test-hooks || exit 1
+              status=0
+              mkdir -p build/e2e
+              bash tests/goo-change-count-test.sh > build/e2e/change-count.log 2>&1; echo "change-count exit $?" | tee -a build/e2e/summary.txt
+              grep -v ^PASS build/e2e/change-count.log
+              SCOTTLAND_TEST_SCRATCH=$PWD/build/s1 SCOTTLAND_HEADLESS_DIR=$PWD/build/s1/session tests/goo-test.sh; s=$?; echo "goo-test exit $s" | tee -a build/e2e/summary.txt; status=$((status|s))
+              SCOTTLAND_TEST_SCRATCH=$PWD/build/s2 SCOTTLAND_HEADLESS_DIR=$PWD/build/s2/session tests/goo-one-dye-test.sh build/e2e/one-dye; s=$?; echo "goo-one-dye exit $s" | tee -a build/e2e/summary.txt; status=$((status|s))
+              grep -h "^FAIL\|^RESULT" build/goo-evidence/results.log build/e2e/one-dye/results.log
+              exit $status
+            '
+      - name: Upload evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: goo-${{ matrix.product }}-gles${{ matrix.gles || 'default' }}
+          path: |
+            build/e2e/
+            build/goo-evidence/
+          if-no-files-found: warn
