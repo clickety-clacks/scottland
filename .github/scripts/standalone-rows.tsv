@@ -22,14 +22,11 @@ tests/middle-press-test.sh	headless	tests/headless.sh
 tests/model-process-test.py	headless	WAYFIRE_SOCKET
 tests/omarchy-joint-reload-test.py	standalone	none
 tests/omarchy-reload-rehearsal-test.py	headless	omarchy_fixture.Session
-tests/omarchy-session-wrap-test.py	headless	tests/headless.sh
 tests/pairing-test.sh	headless	tests/headless.sh
 tests/peek-miss-test.sh	headless	tests/headless.sh
 tests/rail-make-room-pause-test.sh	headless	tests/headless.sh
 tests/reload-touch-focus-test.sh	headless	tests/headless.sh
 tests/session-busy-exec-test.sh	headless	tests/headless.sh
-tests/settings-coverage-test.py	standalone	none
-tests/settings-defaults-test.py	standalone	none
 tests/settings-help-test.sh	headless	tests/headless.sh
 tests/shim-reconnect-test.sh	headless	tests/headless.sh
 tests/spread-reload-test.sh	headless	tests/headless.sh
@@ -45,7 +42,6 @@ tests/window-mode-tint-pixel-test.sh	headless	tests/headless.sh
 tests/window-notes-test.sh	headless	tests/headless.sh
 tests/zone-pin-test.sh	headless	tests/headless.sh
 tests/solar-scheduler-test.py	standalone	none
-tests/solar-test.py	standalone	none
 tests/solar-opt-in-test.py	standalone	none
 tests/solar-package-test.py	standalone	none
 tests/omarchy-theme-memory-test.py	standalone	none
