@@ -366,6 +366,8 @@ Quit with Ctrl+Alt+Backspace or Super+Shift+Escape. Super+Enter opens a terminal
 
 ## Testing
 
+See [Running Scottland journeys](docs/journeys.md) for setup, commands and evidence locations.
+
     tests/shell-probe.sh 25                                         # stock shell, no shim: logs every Hyprland call
     PROBE_SHIM=omarchy/shim/scottland-hyprshim tests/shell-probe.sh 25   # same, answered by the shim
 
