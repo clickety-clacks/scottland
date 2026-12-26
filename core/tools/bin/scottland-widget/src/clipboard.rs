@@ -1,12 +1,12 @@
 use crate::clipboard_labels::displays;
 use crate::clipboard_protocol::{Operation, Reader, call, put_field};
+use crate::helpers::{helper, on_path, with_input};
 use scottland_widget::request_wayfire;
 use serde_json::json;
 use std::env;
 use std::ffi::{OsStr, OsString};
 use std::fs;
-use std::io::{self, Read, Write};
-use std::os::unix::fs::PermissionsExt;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
@@ -283,45 +283,8 @@ fn detail(result: &Output) -> Option<&str> {
 }
 
 fn picker(args: &[&str], data: &[u8]) -> Result<Output, String> {
-    let executable = on_path("scottland-list-picker")
-        .or_else(|| {
-            let candidate = scottland::dirs::hooks_dir().join("libexec/scottland-list-picker");
-            candidate.is_file().then_some(candidate)
-        })
-        .ok_or("scottland-list-picker is not installed")?;
-    let mut child = Command::new(executable)
-        .args(args)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|error| error.to_string())?;
-    let mut input = child.stdin.take().expect("piped input");
-    std::thread::scope(|scope| {
-        let writer = scope.spawn(move || input.write_all(data));
-        let output = child
-            .wait_with_output()
-            .map_err(|error| error.to_string())?;
-        let written = writer
-            .join()
-            .expect("clipboard writer only writes to a pipe");
-        if output.status.success() {
-            written.map_err(|error| error.to_string())?;
-        }
-        Ok(output)
-    })
-}
-
-fn on_path(name: &str) -> Option<PathBuf> {
-    env::var_os("PATH")
-        .iter()
-        .flat_map(env::split_paths)
-        .map(|dir| dir.join(name))
-        .find(|path| {
-            fs::metadata(path).is_ok_and(|metadata| {
-                metadata.is_file() && metadata.permissions().mode() & 0o111 != 0
-            })
-        })
+    let picker = helper("scottland-list-picker")?;
+    with_input(Command::new(picker).args(args), data)
 }
 
 fn open_entry(row: &Entry<'_>) -> Result<(), String> {

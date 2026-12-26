@@ -4,6 +4,7 @@
 import json
 import os
 from pathlib import Path
+import shutil
 import socket
 import struct
 import subprocess
@@ -80,6 +81,9 @@ class ShortcutSheetBehavior(unittest.TestCase):
             "#!/usr/bin/env python3\n"
             "import os, sys\n"
             "from pathlib import Path\n"
+            "mode = os.environ.get('PICKER_MODE')\n"
+            "if mode == 'early': print(os.environ['PICKER_SELECTION']); sys.exit(0)\n"
+            "if mode == 'fail': sys.stderr.write('picker surface failed\\n'); sys.exit(5)\n"
             "payload = sys.stdin.read()\n"
             "capture = os.environ.get('PICKER_CAPTURE')\n"
             "if capture: Path(capture).write_text(payload)\n"
@@ -238,6 +242,61 @@ class ShortcutSheetBehavior(unittest.TestCase):
 
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual([request["method"] for request in server.requests], ["scottland/desktop-model"])
+
+    def session(self, windows, request_count):
+        (self.runtime / "wayfire.sock").unlink(missing_ok=True)
+        return IpcSession(self.runtime, windows, request_count)
+
+    def test_picker_comes_from_path_then_hooks_and_a_missing_one_is_named(self):
+        self.config("[core]\nclose_top_view = <super> BTN_LEFT\n")
+        hooks = self.root / "hooks"
+        (hooks / "libexec").mkdir(parents=True)
+        fallback = hooks / "libexec/scottland-list-picker"
+        fallback.write_text(self.picker.read_text().replace(
+            "import os, sys\n",
+            "import os, sys\nopen(os.environ['ORIGIN'], 'w').write('hooks')\n", 1))
+        fallback.chmod(0o755)
+        tools = self.root / "tools"
+        tools.mkdir()
+        for name in ["sh", "python3"]:
+            (tools / name).symlink_to(shutil.which(name))
+        origin = self.root / "origin"
+        extra = {"PATH": f"{self.root}:{tools}", "SCOTTLAND_HOOKS": str(hooks), "ORIGIN": str(origin)}
+        selection = "Super + Left mouse button → Close focused window"
+        for expected in [False, True]:
+            with self.subTest(hooks=expected):
+                server = self.session([], 1)
+                result = self.execute(selection=selection, server=server, extra=extra)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(origin.exists(), expected)
+                self.picker.chmod(0o644)
+        fallback.unlink()
+        result = self.execute(selection=selection, extra=extra)
+        self.assertEqual((result.returncode, result.stdout, result.stderr),
+                         (2, "", "scottland-keybindings: scottland-list-picker is not installed\n"))
+
+    def test_long_sheet_reaches_picker_whole_and_picker_status_passes_through(self):
+        commands = "".join(
+            f"shortcut_keys_omarchy_{index} = <super> KEY_F{1 + index % 12}\n"
+            f"shortcut_command_omarchy_{index} = notify-send shortcut-{index:04d}-{'x' * 30}\n"
+            for index in range(2000))
+        self.config("[scottland]\n" + commands)
+        printed = self.execute(args=("--print",))
+        self.assertEqual(printed.returncode, 0, printed.stderr)
+        self.assertGreater(len(printed.stdout.encode()), 1 << 17)
+        capture = self.root / "picker-input"
+        lines = printed.stdout.splitlines()
+        server = self.session([], 1)
+        result = self.execute(selection="not a listed shortcut", capture=capture, server=server)
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (4, "", ""))
+        self.assertEqual(capture.read_text(), printed.stdout)
+        server = self.session([], 1)
+        result = self.execute(selection=lines[1234], server=server, extra={"PICKER_MODE": "early"})
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("Broken pipe", result.stderr)
+        server = self.session([], 1)
+        result = self.execute(server=server, extra={"PICKER_MODE": "fail"})
+        self.assertEqual((result.returncode, result.stderr), (5, "picker surface failed\n"))
 
     def test_bad_config_fails_before_picker_receives_partial_list(self):
         self.config("[command]\nbinding_terminal = <super> KEY_ENTER\nmalformed line\n")
