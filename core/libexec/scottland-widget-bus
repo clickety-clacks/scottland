@@ -261,9 +261,9 @@ class Service:
     def replace_snapshot(self, snapshot):
         if "version" not in snapshot or not snapshot.get("session"):
             return  # e.g. the plugin is temporarily absent during reload
-        version = snapshot.get("version", -1)
-        if snapshot.get("session") != self.session:
-            self.session = snapshot.get("session")
+        version = snapshot["version"]
+        if snapshot["session"] != self.session:
+            self.session = snapshot["session"]
             self.model_version = -1
             self.badges, self.data = {}, {}
             try:
@@ -318,18 +318,17 @@ class Service:
     def remove_widget(self, wid):
         if wid in self.registrations:
             self.bus.unregister_object(self.registrations.pop(wid))
-        paths = (self.state_path(wid),)
+        path = self.state_path(wid)
         unit = self.widgets[wid]["_widget_unit"]
         if self.data.pop(unit, None) is not None:
             self.write_owned()
         self.rendered.pop(unit, None)
         self.dirty.discard(wid)
         self.widgets.pop(wid)
-        for path in paths:
-            try:
-                os.remove(path)
-            except OSError:
-                pass
+        try:
+            os.remove(path)
+        except OSError:
+            pass
 
     def write_owned(self):
         self.owned_dirty = True
@@ -411,9 +410,6 @@ class Service:
                       if s["_lifecycle"] == "docked" and s["Pid"] and pid_descends_from(pid, s["Pid"])]
         window = (widgetized or owned or [None])[0]
         return bool(widgetized), round(self.scales.get(window, 1.0), 3)
-
-    def widgetized(self, pid):
-        return self.app_state(pid)[0]
 
     def announce_changes(self):
         """StateChanged for every app whose (widgetized, scale) differs from what it was last told."""

@@ -298,17 +298,11 @@ def location_key(location):
     return [round(location[0], 6), round(location[1], 6)]
 
 
-def empty_transition_record():
-    return {"schema": 1, "enabled": False, "location": None, "mode": None,
-            "transition_id": None, "schedule_transition_id": None,
-            "last_applied": None, "consumer_ack": None}
-
-
 def disable():
     descriptor = transition_lock()
     try:
-        record = read_transition() or empty_transition_record()
-        if record.get("enabled"):
+        record = read_transition()
+        if record is not None and record.get("enabled"):
             record["enabled"] = False
             record["consumer_ack"] = record.get("transition_id")
             write_transition(record)
@@ -332,38 +326,27 @@ def reconcile(config, location, now, event=None):
     descriptor = transition_lock()
     try:
         previous = read_transition()
-        first_run = previous is None
-        reenabled = previous is not None and not previous.get("enabled", False)
-        location_changed = previous is not None and previous.get("location") != current_location
-        if location_changed and not (first_run or reenabled):
-            # Rebase only the schedule baseline. The last real event and adapter delivery
-            # identity remain untouched, so a settings save cannot synthesize a transition.
-            rebased = dict(previous)
-            rebased.update(enabled=True, location=current_location,
-                           schedule_transition_id=schedule_transition_id)
-            write_transition(rebased)
-            return mode
+        if previous is not None and previous.get("enabled"):
+            if previous.get("location") != current_location:
+                # A location change rebases the schedule without creating a new delivery.
+                previous.update(enabled=True, location=current_location,
+                                schedule_transition_id=schedule_transition_id)
+                write_transition(previous)
+                return mode
+            previous_schedule_id = previous.get("schedule_transition_id", previous.get("transition_id"))
+            if same_solar_transition(previous_schedule_id, schedule_transition_id):
+                return mode  # preserve a manual theme choice until the next boundary
 
-        previous_schedule_id = (previous.get("schedule_transition_id", previous.get("transition_id"))
-                                if previous is not None else None)
-        new_transition = (not first_run and previous is not None
-                          and not same_solar_transition(previous_schedule_id,
-                                                        schedule_transition_id))
-        apply_now = first_run or reenabled or new_transition
-        if apply_now:
-            set_mode(mode)
-            publish(mode)
-            # Keep the consumer-visible transition_id unique for each apply.
-            # This preserves the existing consumer_ack contract while fencing
-            # stale acks when re-enable occurs within the same solar boundary.
-            transition_id = f"{schedule_transition_id}#{uuid.uuid4().hex}"
-            write_transition({"schema": 1, "enabled": True, "location": current_location,
-                              "mode": mode, "transition_id": transition_id,
-                              "schedule_transition_id": schedule_transition_id,
-                              "last_applied": {"mode": mode, "transition_id": transition_id,
-                                               "schedule_transition_id": schedule_transition_id},
-                              "consumer_ack": None})
-        # Same-period checks deliberately perform no preference, mode-file or state write.
+        set_mode(mode)
+        publish(mode)
+        # A unique delivery ID fences stale acknowledgements on same-period re-enable.
+        transition_id = f"{schedule_transition_id}#{uuid.uuid4().hex}"
+        write_transition({"schema": 1, "enabled": True, "location": current_location,
+                          "mode": mode, "transition_id": transition_id,
+                          "schedule_transition_id": schedule_transition_id,
+                          "last_applied": {"mode": mode, "transition_id": transition_id,
+                                           "schedule_transition_id": schedule_transition_id},
+                          "consumer_ack": None})
         return mode
     finally:
         fcntl.flock(descriptor, fcntl.LOCK_UN)

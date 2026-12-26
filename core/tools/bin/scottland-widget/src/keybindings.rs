@@ -1,3 +1,4 @@
+use crate::helpers::{helper, with_input};
 use crate::keybinding_labels::{BUTTONS, DEFAULT_LABELS, KEY_NAMES, PRETTY_OVERRIDES};
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -6,8 +7,8 @@ use std::ffi::OsString;
 use std::fs;
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
-use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::path::Path;
+use std::process::Command;
 use std::time::Duration;
 
 const USAGE: &str = "usage: scottland-keybindings [--print]";
@@ -61,35 +62,15 @@ fn run_command(args: Vec<OsString>) -> Result<u8, String> {
         print!("{labels}");
         return Ok(0);
     }
-    let picker = executable("scottland-list-picker")?;
+    let picker = helper("scottland-list-picker")?;
     let socket = env::var_os("WAYFIRE_SOCKET")
         .filter(|value| !value.is_empty())
         .ok_or("the Scottland compositor session is unavailable")?;
     let target = focused_window(Path::new(&socket))?;
-    let mut child = Command::new(picker)
-        .args(["--prompt", "Search session shortcuts"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|error| error.to_string())?;
-    let mut input = child.stdin.take().expect("piped input");
-    let selected = std::thread::scope(|scope| {
-        let writer = scope.spawn(|| {
-            let result = input.write_all(labels.as_bytes());
-            drop(input);
-            result
-        });
-        let output = child.wait_with_output()?;
-        let written = writer
-            .join()
-            .expect("shortcut writer only writes to a pipe");
-        if output.status.success() {
-            written?;
-        }
-        Ok::<_, std::io::Error>(output)
-    })
-    .map_err(|error| error.to_string())?;
+    let selected = with_input(
+        Command::new(picker).args(["--prompt", "Search session shortcuts"]),
+        labels.as_bytes(),
+    )?;
     if !selected.status.success() {
         std::io::stderr()
             .write_all(&selected.stderr)
@@ -131,24 +112,6 @@ fn run_command(args: Vec<OsString>) -> Result<u8, String> {
         }
     }
     Ok(0)
-}
-
-fn executable(name: &str) -> Result<PathBuf, String> {
-    use std::os::unix::fs::PermissionsExt;
-    env::var_os("PATH")
-        .iter()
-        .flat_map(env::split_paths)
-        .map(|dir| dir.join(name))
-        .find(|candidate| {
-            fs::metadata(candidate).is_ok_and(|metadata| {
-                metadata.is_file() && metadata.permissions().mode() & 0o111 != 0
-            })
-        })
-        .or_else(|| {
-            let path = scottland::dirs::hooks_dir().join("libexec").join(name);
-            path.is_file().then_some(path)
-        })
-        .ok_or_else(|| format!("{name} is not installed"))
 }
 
 fn parse_options(text: &str) -> Result<Vec<((String, String), String)>, String> {
