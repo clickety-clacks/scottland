@@ -2200,23 +2200,6 @@ mod night_light_receiver {
             SessionToken::from_login_id(OsStr::new("42")).unwrap()
         }
 
-        struct FakeGamma {
-            outputs: Vec<OutputInput>,
-            outcomes: Vec<OutputOutcome>,
-            applied: Vec<Action>,
-        }
-
-        impl GammaBackend for FakeGamma {
-            fn outputs(&mut self) -> Vec<OutputInput> {
-                self.outputs.clone()
-            }
-
-            fn apply(&mut self, actions: &[Action]) -> Vec<OutputOutcome> {
-                self.applied.extend_from_slice(actions);
-                self.outcomes.clone()
-            }
-        }
-
         fn runtime_files() -> (PathBuf, SessionFiles) {
             let root = std::env::temp_dir().join(format!(
                 "scottland-night-light-{}-{}",
