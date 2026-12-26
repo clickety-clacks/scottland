@@ -426,6 +426,7 @@ try:
     # unchanged backdrop beneath the goo's own new color must count as no change.
     after_coasts = state()
     check('backdrop checks after the coasts count no change beneath the goo',
+          after_coasts['backdrop_checks'] > counted['backdrop_checks'] and
           after_coasts['backdrop_changes'] == counted['backdrop_changes'],
           {k: [counted[k], after_coasts[k]] for k in ('backdrop_checks', 'backdrop_changes')})
     after = [dye(x, y) for x, y in band('dye-a', distances['middle'])] + [dye(*film)]
