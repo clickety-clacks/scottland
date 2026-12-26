@@ -9,6 +9,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::brightness_target::brightness_target_percent;
+use crate::command_error;
+use crate::outputs::valid_name;
 
 const USAGE: &str = "usage: scottland-display brightness [--no-osd] [--output NAME] [STEP|off|on] | brightness keyboard [--no-osd] [up|down|cycle|off|restore]";
 const LOCK_EX: i32 = 2;
@@ -720,25 +722,6 @@ fn command_result(output: Output, action: &str) -> Result<(), String> {
     } else {
         Err(command_error(output, action))
     }
-}
-
-fn command_error(output: Output, action: &str) -> String {
-    let detail = String::from_utf8_lossy(&output.stderr).trim().to_owned();
-    if detail.is_empty() {
-        output.status.code().map_or_else(
-            || format!("{action}: terminated by signal"),
-            |code| format!("{action}: exit status {code}"),
-        )
-    } else {
-        format!("{action}: {detail}")
-    }
-}
-
-fn valid_name(value: &str) -> bool {
-    !value.is_empty()
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
 }
 
 #[cfg(test)]

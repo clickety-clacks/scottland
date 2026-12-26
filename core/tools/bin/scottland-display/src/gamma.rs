@@ -248,13 +248,6 @@ impl GammaController {
         })
     }
 
-    /// Drain protocol events while the owning watcher is idle.
-    pub fn dispatch_pending(&mut self) -> Result<usize, String> {
-        self.queue
-            .dispatch_pending(&mut self.state)
-            .map_err(|error| format!("Wayland gamma event dispatch failed: {error}"))
-    }
-
     /// File descriptor for the watcher event loop to poll with its private
     /// request socket. A readable fd should be followed by `dispatch_blocking`.
     pub fn poll_fd(&self) -> i32 {

@@ -38,30 +38,30 @@ pub fn run_with_exit_status(args: &[OsString]) -> Result<u8, String> {
     match args.as_slice() {
         ["-h" | "--help" | "help"] => {
             println!("{USAGE}");
-            Ok(0)
+            Ok(())
         }
-        ["text-size"] => show().map(|()| 0),
-        ["text-size", "set", factor] => set(factor).map(|()| 0),
-        ["text-size", "reset"] => reset().map(|()| 0),
-        ["color-scheme"] | ["color-scheme", "once"] => appearance::apply_current().map(|()| 0),
-        ["color-scheme", "watch"] => color_scheme::watch().map(|()| 0),
-        ["color-scheme", "ensure"] => color_scheme::ensure().map(|()| 0),
-        ["color-scheme", "cursor-size"] => appearance::cursor_size().map(|()| 0),
-        ["cursor-size"] => appearance::cursor_size().map(|()| 0),
-        ["brightness", command @ ..] => brightness::run(command).map(|()| 0),
-        ["output", command @ ..] => outputs::run(command).map(|()| 0),
-        ["mirror", command @ ..] => mirror::run(command).map(|()| 0),
-        ["wake"] => brightness::wake().map(|()| 0),
-        ["palette", command @ ..] => appearance::palette(command).map(|()| 0),
-        ["terminal-theme", "push"] => appearance::push_terminal_theme().map(|()| 0),
+        ["text-size"] => show(),
+        ["text-size", "set", factor] => set(factor),
+        ["text-size", "reset"] => reset(),
+        ["color-scheme"] | ["color-scheme", "once"] => appearance::apply_current(),
+        ["color-scheme", "watch"] => color_scheme::watch(),
+        ["color-scheme", "ensure"] => color_scheme::ensure(),
+        ["color-scheme", "cursor-size"] | ["cursor-size"] => appearance::cursor_size(),
+        ["brightness", command @ ..] => brightness::run(command),
+        ["output", command @ ..] => outputs::run(command),
+        ["mirror", command @ ..] => mirror::run(command),
+        ["wake"] => brightness::wake(),
+        ["palette", command @ ..] => appearance::palette(command),
+        ["terminal-theme", "push"] => appearance::push_terminal_theme(),
         ["night-light", command @ ..] => {
             let outcome = night_light::execute(command)?;
             let stdout = io::stdout();
             let stderr = io::stderr();
-            write_night_light_outcome(outcome, &mut stdout.lock(), &mut stderr.lock())
+            return write_night_light_outcome(outcome, &mut stdout.lock(), &mut stderr.lock());
         }
         _ => Err(USAGE.to_string()),
-    }
+    }?;
+    Ok(0)
 }
 
 fn write_night_light_outcome(
@@ -145,14 +145,20 @@ fn gsettings(args: &[&str]) -> Result<Output, String> {
         return Ok(output);
     }
 
-    let detail = String::from_utf8_lossy(&output.stderr).trim().to_string();
-    let detail = if detail.is_empty() {
+    Err(command_error(
+        output,
+        &format!("gsettings {} failed", args[0]),
+    ))
+}
+
+fn command_error(output: Output, action: &str) -> String {
+    let detail = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+    if detail.is_empty() {
         output.status.code().map_or_else(
-            || "terminated by signal".to_string(),
-            |code| format!("exit status {code}"),
+            || format!("{action}: terminated by signal"),
+            |code| format!("{action}: exit status {code}"),
         )
     } else {
-        detail
-    };
-    Err(format!("gsettings {} failed: {detail}", args[0]))
+        format!("{action}: {detail}")
+    }
 }
