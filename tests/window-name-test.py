@@ -3,9 +3,9 @@
 scottland-window-name tool exactly as the Window-mode caption consumer runs it (with a total
 invocation budget) and as a person runs it (without one).
 
-Covers docs/window-names.md: declared and blank provenance names, title-content and title floors,
-recipe warnings on every row, argument order with duplicate and missing IDs, live recipe changes,
-command sources that succeed, fail, time out, overflow the output cap or leave descendants behind,
+Covers docs/window-names.md: the caption Window mode draws from the tool's result (compared by
+pixels), declared and blank provenance names, title-content and title floors, recipe warnings
+on every row, argument order with duplicate and missing IDs, live recipe changes, command sources that succeed, fail, time out, overflow the output cap or leave descendants behind,
 the shared invocation budget, and one command run per identical invocation within a request.
 
 usage: window-name-test.py ARTIFACTS TOOL   (run by tests/window-name-test.sh)
@@ -17,6 +17,9 @@ import signal
 import subprocess
 import sys
 import time
+import gi
+gi.require_version('GdkPixbuf', '2.0')
+from gi.repository import GdkPixbuf
 
 artifacts = Path(sys.argv[1]).resolve()
 tool = sys.argv[2]
@@ -67,11 +70,12 @@ def desktop_windows():
     return ipc('scottland/desktop-model', {'slice': 'desktop'}).get('windows', [])
 
 
-def start_window(app_id, title, declared=None):
+def start_window(app_id, title, declared=None, title_file=None):
     """Map a window; a declared provenance name is bound through the launching process."""
+    extra = [] if title_file is None else [str(title_file)]
     process = subprocess.Popen(
         ['tests/headless.sh', 'run', 'sh', '-c',
-         'read go; exec python3 tests/window-name-app.py "$0" "$1"', app_id, title],
+         'read go; exec python3 tests/window-name-app.py "$@"', 'sh', app_id, title, *extra],
         stdin=subprocess.PIPE, text=True)
     clients.append(process)
     if declared is not None:
@@ -88,6 +92,60 @@ def start_window(app_id, title, declared=None):
                     return window
         return None
     return wait(mapped, f'window {title!r}')['id']
+
+
+def key(code, state):
+    ipc('stipc/feed_key', {'key': 'KEY_' + code, 'state': state})
+
+
+def caption_crop(label, window, settled=None, seconds=8):
+    """Hold Alt (Window mode), then capture the strip under the window's hint badge.
+
+    Without `settled`, waits until two captures a second apart match (the consumer's result has
+    landed). Returns rows of RGB bytes."""
+    key('LEFTALT', True)
+    try:
+        wait(lambda: ipc('scottland/hints').get('active'), 'Window mode')
+        time.sleep(1.5)
+        end = time.monotonic() + seconds
+        previous = None
+        attempt = 0
+        while True:
+            hint = next((h for h in ipc('scottland/hints')['hints']
+                         if h['window'] == window and h.get('badge')), None)
+            if hint is None:
+                raise RuntimeError(f'no visible hint badge for window {window}')
+            path = artifacts / f'caption-{label}-{attempt}.png'
+            subprocess.check_call(['tests/headless.sh', 'run', 'grim', str(path)])
+            image = GdkPixbuf.Pixbuf.new_from_file(str(path))
+            badge = hint['badge']
+            cx = round(badge['x'] + badge['size'] / 2)
+            top = round(badge['y'] + badge['size'])
+            x1, x2 = max(0, cx - 220), min(image.get_width(), cx + 220)
+            y1, y2 = max(0, top), min(image.get_height(), top + 36)
+            pixels, stride, channels = image.get_pixels(), image.get_rowstride(), image.get_n_channels()
+            crop = [b''.join(pixels[y * stride + x * channels:y * stride + x * channels + 3]
+                             for x in range(x1, x2))
+                    for y in range(y1, y2)]
+            (artifacts / f'caption-{label}.json').write_text(json.dumps(
+                {'hint': hint, 'box': [x1, y1, x2, y2], 'capture': path.name}))
+            done = settled(crop) if settled else previous is not None and difference(previous, crop) == 0
+            if done or time.monotonic() > end:
+                return crop
+            previous = crop
+            attempt += 1
+            time.sleep(1)
+    finally:
+        key('LEFTALT', False)
+        time.sleep(.5)
+
+
+def difference(a, b):
+    """Mean absolute channel difference between two equally sized crops (infinite otherwise)."""
+    if len(a) != len(b) or any(len(x) != len(y) for x, y in zip(a, b)) or not a:
+        return float('inf')
+    total = sum(abs(p - q) for x, y in zip(a, b) for p, q in zip(x, y))
+    return total / sum(len(x) for x in a)
 
 
 def name(*args, budget_ms=None):
@@ -151,6 +209,35 @@ try:
         raise RuntimeError('the headless session has no XDG_CONFIG_HOME')
     recipes = Path(config_home) / 'scottland' / 'window-names.d'
     recipes.mkdir(parents=True, exist_ok=True)
+
+    # The drawn Window-mode caption (NC1, NC5): the consumer runs the tool with its budget and
+    # draws the returned name under the hint. Crops under the badge are compared pixel for pixel:
+    # the title fallback "Caption Reference Text" is the reference, a different title is the
+    # negative control, and a command recipe returning the reference text over that different
+    # title must draw the reference glyphs again.
+    caption_title = artifacts / 'caption-title'
+    caption_title.write_text('Caption Reference Text\n')
+    caption_window = start_window('org.scottland.WindowNameCaption', 'Caption Reference Text',
+                                  title_file=caption_title)
+    ipc('stipc/move_cursor', {'x': 5, 'y': 5})
+    time.sleep(1)
+    reference = caption_crop('reference', caption_window)
+    caption_title.write_text('Negative Control Words\n')
+    wait(lambda: any(w['id'] == caption_window and w.get('title') == 'Negative Control Words'
+                     for w in desktop_windows()), 'the caption window title change')
+    negative = caption_crop('negative', caption_window)
+    control = difference(reference, negative)
+    check(control > 2, 'the negative-control title draws a distinctly different caption', control)
+    write_recipe('caption', f'name = "{{text}}"\npriority = 100\n{matching("Caption")}'
+                 f'[source]\nprovider = "command"\ncommand = {command("caption")}\n'
+                 'output = "text"\ntimeout_ms = 2000\n')
+    resolved = caption_crop('resolved', caption_window,
+                            settled=lambda crop: difference(reference, crop) < control / 10)
+    check(difference(reference, resolved) < control / 10,
+          'a recipe name returned through the consumer draws the reference glyphs over a '
+          'different title', (difference(reference, resolved), control))
+    (recipes / 'caption.toml').unlink()
+    clients.pop().terminate()
 
     # Recipe warnings (WN-14): an invalid file and an unknown key appear on every named row.
     write_recipe('broken', 'name = \n')

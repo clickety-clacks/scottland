@@ -8,8 +8,13 @@ cd "$(dirname "$0")/.."
 [[ ! -f $SCOTTLAND_HEADLESS_DIR/pid ]] || { echo 'headless directory occupied' >&2; exit 1; }
 artifacts=${1:-$SCOTTLAND_HEADLESS_DIR.window-name-artifacts}
 mkdir -p "$artifacts"
-tool=${SCOTTLAND_WINDOW_NAME_BIN:-$PWD/build/hooks/libexec/scottland-window-name}
+artifacts=$(realpath -- "$artifacts")
+tool=$(realpath -m -- "${SCOTTLAND_WINDOW_NAME_BIN:-$PWD/build/hooks/libexec/scottland-window-name}")
 [[ -x $tool ]] || { echo "scottland-window-name is not built: $tool (make test-hooks)" >&2; exit 2; }
+# The Window-mode caption consumer finds the tool on the compositor's PATH.
+mkdir -p "$artifacts/bin"
+ln -sfn "$tool" "$artifacts/bin/scottland-window-name"
+export SCOTTLAND_TEST_PATH=$artifacts/bin${SCOTTLAND_TEST_PATH:+:$SCOTTLAND_TEST_PATH}
 tests/headless.sh start
 cleanup() {
   cp "$SCOTTLAND_HEADLESS_DIR/wayfire.log" "$artifacts/wayfire.log" 2>/dev/null || true

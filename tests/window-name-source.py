@@ -10,6 +10,7 @@ scottland-window-name ran an identical command. Modes:
   sleep   start a background descendant, record its pid and this pid, then sleep
   bg      start a background descendant, record its pid, print one text line and exit 0
   big     print more than the 1 MiB output cap
+  caption print the caption journey's reference text
 """
 import json
 import os
@@ -40,6 +41,8 @@ elif mode == 'sleep':
 elif mode == 'bg':
     descendant()
     print('Background source done')
+elif mode == 'caption':
+    print('Caption Reference Text')
 elif mode == 'big':
     sys.stdout.write('x' * (1024 * 1024 + 4096))
 else:
