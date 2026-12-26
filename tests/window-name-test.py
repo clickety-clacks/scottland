@@ -34,6 +34,7 @@ MISSING = 999999999
 passed = failed = 0
 clients = []
 transcript = open(artifacts / 'requests.jsonl', 'w')
+print(f'tool {os.path.realpath(tool)}', flush=True)
 
 
 def check(ok, name, detail=None):
@@ -235,6 +236,9 @@ try:
                  'output = "text"\ntimeout_ms = 2000\n')
     resolved = caption_crop('resolved', caption_window,
                             settled=lambda crop: difference(reference, crop) < control / 10)
+    print(f'caption measurements: reference/negative {control:.3f}, reference/resolved '
+          f'{difference(reference, resolved):.3f}, box '
+          f"{json.loads((artifacts / 'caption-resolved.json').read_text())['box']}", flush=True)
     check(difference(reference, resolved) < control / 10,
           'a recipe name returned through the consumer draws the reference glyphs over a '
           'different title', (difference(reference, resolved), control))
