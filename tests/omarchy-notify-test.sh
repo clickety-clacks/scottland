@@ -7,9 +7,9 @@ t=$(mktemp -d); trap 'rm -rf "$t"' EXIT
 mkdir -p "$t/bin" "$t/nobin"
 cat >"$t/bin/omarchy-shell" <<STUB
 #!/bin/sh
+printf '%s\n' "\$*" >>"$t/calls"
 [ -n "\${OMARCHY_PATH:-}" ] || { echo "OMARCHY_PATH is not set" >&2; exit 1; }
 case "\$*" in
-  "shell summon omarchy.reminders {}") : >"$t/reminder-request" ;;
   "notifications ping") exit 0 ;;
   "-q omarchy.indicators refresh") exit 0 ;;
 esac
@@ -34,7 +34,8 @@ run() {
   tr '\000\n' '| ' <"$t/out"
   printf 'exit %s' "$status"
 }
-reset() { rm -f "$t/fail"; : >"$t/reply"; echo 4242 >"$t/owner"; }
+reset() { : >"$t/calls"; rm -f "$t/fail"; : >"$t/reply"; echo 4242 >"$t/owner"; }
+called() { grep -qxF -e "$1" "$t/calls" && echo yes || echo no; }
 fails=0
 check() { if [ "$2" = "$3" ]; then echo "PASS  $1"; else echo "FAIL  $1 (got $2)"; fails=$((fails + 1)); fi; }
 
@@ -50,9 +51,8 @@ check "O35 a shell that stops responding is a failure" "$(run dismiss Omarchy)" 
 reset; echo off >"$t/reply"
 check "O35 dnd-toggle prints the new state" "$(run dnd-toggle)" "off exit 0"
 reset
-reminder_result=$(run reminder-ui)
-check "O35 reminder-ui opens the shell's reminder panel" \
-  "$reminder_result $(test -f "$t/reminder-request" && echo requested)" "exit 0 requested"
+check "O35 reminder-ui opens the shell's reminder panel" "$(run reminder-ui)" "exit 0"
+check "O35 ...by summoning it" "$(called "shell summon omarchy.reminders {}")" yes
 check "O35 glyph-hint names the shell's glyph hint" "$(run glyph-hint X)" "omarchy-glyph exit 0"
 check "O35 action-route carries the buttons, Settings among them" \
   "$(run action-route click 1 true button Open 1 true button Settings 2 touch /tmp/s)" \
