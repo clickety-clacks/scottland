@@ -42,8 +42,7 @@ case "$profile" in
       : "${2:?Set SCOTTLAND_CANDIDATE_REVISION and repeat setup before the Omarchy VM run}"
       pool=${ORG_E2E_POOL_ROOT:?Select the linux-vm platform}
       export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0="$1/candidate/source"
-      exec bwrap --unshare-user --unshare-net --bind / / --dev-bind /dev /dev -- \
-        tests/journeys/run omarchy-release --candidate-dir "$1/candidate" --fixtures-dir "$1/fixtures" \
+      exec tests/journeys/run omarchy-release --candidate-dir "$1/candidate" --fixtures-dir "$1/fixtures" \
         --image-dir "$1/image" --source-sha "$2" --output-dir "$pool/results/$POOL_RUN_ID/omarchy"
     ' omarchy "${SCOTTLAND_VM_FIXTURES-}" \
       "${SCOTTLAND_CANDIDATE_REVISION-}" ;;
