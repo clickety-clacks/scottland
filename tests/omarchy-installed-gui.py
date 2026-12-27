@@ -251,6 +251,36 @@ def flavorings(machine, out, archive):
     return observations
 
 
+def flavorings_steps(machine, out, archive, scratch):
+    """Run each tests/gui/*.py step shipped in the installed Flavorings archive.
+
+    Steps run here, in the QEMU driver job, and act on the disposable guest
+    only through Machine. Each step's run(machine, out, restart_session=...)
+    becomes its own result; a step that fails to load or run is recorded as
+    a failure and the remaining steps still run.
+    """
+    results = {}
+    target = scratch / "flavorings-steps"
+    try:
+        with tarfile.open(archive) as tar:
+            members = sorted((m for m in tar.getmembers()
+                              if m.isfile() and m.name.startswith("tests/gui/") and m.name.endswith(".py")
+                              and m.name.count("/") == 2), key=lambda m: m.name)
+            tar.extractall(target, members=members, filter="data")
+    except Exception as err:
+        return {"Flavorings-steps": {"status": "fail", "error": "loading steps: " + str(err)}}
+    for member in members:
+        key = "Flavorings-" + Path(member.name).stem
+        try:
+            step = load(target / member.name)
+            results[key] = {"status": "pass", "observations": step.run(machine, out, restart_session=restart_session)}
+        except Exception as err:
+            results[key] = {"status": "fail", "error": str(err)}
+            with contextlib.suppress(Exception):
+                machine.shot(key + "-failure")
+    return results
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--fixture", type=Path, required=True)
@@ -319,6 +349,12 @@ def main():
                                 "cat ~/flavorings/terminal-error.txt", check=False)
                         with contextlib.suppress(Exception):
                             machine.shot("Flavorings-failure")
+                    # Steps the same Flavorings archive ships in tests/gui/ run
+                    # after a passing base phase, each recorded as its own result.
+                    if report["results"]["Flavorings"]["status"] == "pass":
+                        # Close the base phase's fullscreen terminal so steps start on a clear desktop.
+                        machine.run("systemctl --user stop flavorings-gui", session=True, check=False)
+                        report["results"].update(flavorings_steps(machine, out, args.flavorings.resolve(), root))
                     # The Flavorings owner's own receipt, beside the shared one.
                     outcome = report["results"]["Flavorings"]
                     pilot = {"flavorings": args.flavorings_revision, "status": outcome["status"],
@@ -326,6 +362,9 @@ def main():
                              "screenshots": {f.name: release.digest(f) for f in sorted(out.glob("[0-9][0-9]-Flavorings-*.png"))}}
                     if "error" in outcome:
                         pilot["error"] = outcome["error"]
+                    steps = {key: value for key, value in report["results"].items() if key.startswith("Flavorings-")}
+                    if steps:
+                        pilot["steps"] = steps
                     (out / "pilot.json").write_text(json.dumps(pilot, indent=2) + "\n")
             finally:
                 machine.stop()
