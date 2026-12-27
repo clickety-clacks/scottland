@@ -260,6 +260,8 @@ if __name__ == "__main__":
     print("Evidence directory:", work, flush=True)
     revision = command("git", "-C", HERE, "rev-parse", "HEAD").strip()
     plugin = command("sha256sum", "/usr/lib/wayfire/libscottland.so").strip()
-    (work / "build.txt").write_text(f"Checkout {revision}\nInstalled plugin {plugin}\n")
+    libinput = command("pacman", "-Q", "libinput").strip()
+    (work / "build.txt").write_text(
+        f"Checkout {revision}\nInstalled plugin {plugin}\nInstalled {libinput}\n")
     journey(work)
     print("PASS: touchpad seat persistence", flush=True)
