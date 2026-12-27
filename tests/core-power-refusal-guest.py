@@ -2,12 +2,13 @@
 """Run inside the installed Scottland session of a disposable Arch QEMU guest.
 
 Install the Core package from the revision under test and log in as a fresh user
-with passwordless guest sudo. Requires foot, wtype, grim, python-pillow, logind,
+with passwordless guest sudo. Requires foot, wtype, grim, logind,
 polkit, and a user systemd manager. From the session run
 
     python tests/core-power-refusal-guest.py NEW_EVIDENCE_DIRECTORY
 
-Keep result.json, the journal excerpt and screenshots before discarding the VM.
+Keep omarchy_fixture.py beside this file. Keep result.json, the journal excerpt
+and screenshots before discarding the VM.
 """
 import argparse
 from contextlib import contextmanager
@@ -21,7 +22,7 @@ import sys
 import time
 import uuid
 
-from PIL import Image
+from omarchy_fixture import read_ppm
 
 POWER = Path("/usr/bin/scottland-power")
 CLIENT = """
@@ -68,15 +69,17 @@ def respond(client, app_id, view_id, evidence, label, rgb):
                 return int(pid)
 
     pid = until(received, "client input acknowledgment")
-    shot = evidence / f"{label}.png"
+    shot = evidence / f"{label}.ppm"
 
     def drawn():
-        run("grim", shot)
-        with Image.open(shot) as image:
-            image.thumbnail((160, 120))
-            pixels = list(image.convert("RGB").getdata())
-            count = sum(max(abs(a-b) for a, b in zip(pixel, rgb)) <= 8 for pixel in pixels)
-            return count if count > len(pixels) // 10 else None
+        run("grim", "-t", "ppm", shot)
+        width, height, data = read_ppm(shot)
+        # Sample a 160x120 grid of the capture.
+        pixels = [data[o:o + 3] for y in range(0, height, max(1, height // 120))
+                  for x in range(0, width, max(1, width // 160))
+                  for o in [(y * width + x) * 3]]
+        count = sum(max(abs(a-b) for a, b in zip(pixel, rgb)) <= 8 for pixel in pixels)
+        return count if count > len(pixels) // 10 else None
 
     colored = until(drawn, "client color on the composed display")
     if view(app_id) != view_id or client.poll() is not None:
