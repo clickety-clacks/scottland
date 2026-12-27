@@ -6,7 +6,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from pathlib import Path
 
 from evdev import AbsInfo, InputDevice, UInput, ecodes as e
@@ -143,7 +143,7 @@ def check(observer, phase, device, delivered):
     before = client_log.stat().st_size
     code = e.BTN_LEFT if device.name == PAD else e.BTN_RIGHT
     button = 1 if code == e.BTN_LEFT else 3
-    with InputDevice(device.device.path) as reader:
+    with closing(InputDevice(device.device.path)) as reader:
         for state in (1, 0):
             device.write(e.EV_KEY, code, state)
             device.syn()
