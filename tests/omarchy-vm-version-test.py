@@ -110,7 +110,9 @@ class Machine:
         self.wait("the machine to start", "true", 240)
 
     def command(self, *rest):
-        return ["ssh", "-i", str(self.state / "key"), "-p", str(self.port), "-oBatchMode=yes",
+        # -F /dev/null skips the host's system ssh_config, which a user
+        # namespace (bwrap --unshare-user) shows with an owner ssh rejects.
+        return ["ssh", "-F", "/dev/null", "-i", str(self.state / "key"), "-p", str(self.port), "-oBatchMode=yes",
                 "-oStrictHostKeyChecking=no", "-oUserKnownHostsFile=/dev/null", "-oLogLevel=ERROR",
                 "-oConnectTimeout=5", "-oServerAliveInterval=15", "omarchy@127.0.0.1", *rest]
 
