@@ -524,18 +524,20 @@ try:
     ipc("stipc/feed_button", {"combo": "BTN_LEFT", "mode": "release"})
     key("KEY_LEFTMETA", False)
     pointer(20, 20)
+    released = len(trace)  # first sample taken after the button release
     for _ in range(600):
         state = trace_state()
         if state["sleeping"]: break
         time.sleep(.05)
     bound = 16/255 + .0001 if state.get("packed") else .012
-    (art / "energy-trace.json").write_text(json.dumps({"sleep_bound": bound, "samples": trace}, indent=1))
+    (art / "energy-trace.json").write_text(json.dumps({"sleep_bound": bound, "released": released, "samples": trace}, indent=1))
     check("a real drag reads as wave energy above the sleep bound",
           any(not s["sleeping"] and s["wave_energy"] > bound for s in trace))
     check("sleep follows a wave energy reading within the sleep bound",
           trace[-1]["sleeping"] and trace[-1]["wave_energy"] <= bound)
-    # A wake sets the total to 1 until the next readback (goo.cpp); judge fresh readbacks only.
-    fresh = [s for i, s in enumerate(trace) if i > 0 and
+    # A wake sets the total to 1 until the next readback (goo.cpp), and drag impulses keep waking
+    # it, so judge only fresh readbacks seen between two samples taken after the release.
+    fresh = [s for i, s in enumerate(trace) if i > released and
              (s["wave_energy"], s["dye_energy"]) != (trace[i-1]["wave_energy"], trace[i-1]["dye_energy"])]
     check("every fresh energy readback is the larger of its wave and dye readings",
           len(fresh) >= 2 and all(abs(s["energy"] - max(s["wave_energy"], s["dye_energy"])) <= 1/255 + 1e-6 for s in fresh))
