@@ -183,6 +183,7 @@ elif name == 'qemu-system-x86_64':
     (serial.parent / 'qemu-args.json').write_text(json.dumps(args))
     print('fixture QEMU stopped before SSH', flush=True)
 elif name == 'ssh':
+    assert args[:2] == ['-F', '/dev/null'], 'guest SSH must skip host configuration'
     state = pathlib.Path(args[args.index('-i') + 1]).parent
     for _ in range(500):
         if (state / 'qemu-args.json').exists():
