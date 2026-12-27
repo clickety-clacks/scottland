@@ -171,6 +171,12 @@ def mouse():
     with external_mouse() as device:
         record_classification(device, "MOUSE")
         until(lambda: device_present(MOUSE), MOUSE)
+        # libinput 1.31 and later disable a touchpad for an external mouse only once that
+        # mouse sends an event, so use it the way a person would before the checks.
+        for step in (1, -1):
+            device.write(e.EV_REL, e.REL_X, step)
+            device.syn()
+        time.sleep(0.08)
         yield device
     until(lambda: not device_present(MOUSE), "external mouse removal")
 
