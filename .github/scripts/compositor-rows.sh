@@ -37,7 +37,7 @@ if [[ ${SCOTTLAND_PINNED_EVIDENCE:-false} == true ]]; then
   while IFS= read -r changed_path; do
     case $changed_path in
       .github/scripts/compositor-rows.sh|.github/scripts/standalone-rows.tsv|.github/workflows/fast-checks.yml|\
-      tests/omarchy-session-wrap-test.py|tests/reload-touch-focus-test.py|tests/session-busy-exec-test.sh|tests/zone-pin-test.py) ;;
+      tests/reload-touch-focus-test.py|tests/session-busy-exec-test.sh|tests/zone-pin-test.py) ;;
       *) echo "product source differs from pinned commit: $changed_path" >&2; exit 2 ;;
     esac
   done < "$evidence/harness-diff.txt"
@@ -235,8 +235,6 @@ while IFS=$'\t' read -r row_name venue dependency; do
             fi
           fi ;;
       esac
-    elif [[ $row_name == tests/omarchy-session-wrap-test.py && $row_status == PASS ]]; then
-      row_reason='mock Session fixture; no live compositor behavior in this row'
     fi
     printf '%s\t%s\t%s\t%s\n' "$row_name" "$row_status" "$exit_code" "$row_reason" >> "$rows"
     printf '%s %s (exit %s)\n' "$row_status" "$row_name" "$exit_code"

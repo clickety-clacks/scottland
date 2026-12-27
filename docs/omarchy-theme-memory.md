@@ -87,16 +87,12 @@ is added. The Core transition producer, opt-in defaults and stock timer are
 unchanged. The existing first-enable/re-enable/catch-up transition exceptions
 remain intact.
 
-`tests/omarchy-theme-memory-test.py` defines isolated consumer scenarios with
-temporary publications and a stand-in theme setter: independent restoration,
-poll/restart preservation, outgoing-period attribution, both fallback modes,
-manual reselection, disabled/invalid no-ops, explicit mapping, partial-command
-failure, removed themes (including removal during application), destination
-attribution after a failed fallback, corrupt memory and watcher observation.
-Wallpaper scenarios additionally cover independent image references, copied
-theme images, same-theme round trips, wallpaper-only and final outgoing
-selections, theme setter side effects, old state, missing/unreadable images,
-partial failures and restarts. This fixture bypasses the real
-picker, theme command, compositor and timer. Its execution result and the
-existing solar policy/scheduler/opt-in regressions must be reported separately;
-no installed behavior follows from source or fixture inspection.
+`tests/omarchy-theme-memory-test.py` publishes temporary state and substitutes
+the theme and wallpaper setters. It checks that dark and light choices survive
+a round trip, that polling or restarting preserves a manual theme, and that
+disabled configuration and corrupt state leave the selection alone.
+
+The wallpaper cases distinguish two images with the same filename, add a
+wallpaper choice to older theme-only state, and recover from an interrupted
+automatic change or failed setter. Verifying the image shown after a scheduled
+transition and restart requires a run on the installed desktop.

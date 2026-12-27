@@ -21,7 +21,6 @@ Scenes, each judged by the GPU dye history (goo-state samples) and by screen pix
    where it was: no feedback from the goo's own color.
 6. A real client changes once under film and the visible goo picks up its new color.
    A second change arrives after the last dye tick of a coast and must still be picked up.
-   Cooldown/reset boundaries are separately checked by goo-pickup-policy-test.cpp.
 Every scene ends at rest: no simulation steps, dye passes or watercolor ticks.
 
 Test hooks used: window-rules/configure-view places windows (setup only); some settings are
@@ -331,7 +330,7 @@ try:
 
     # 2b. Pickup balance (product owner, 2026-10-05: "just give me a slider"), through its Settings row:
     #     lower favors the window's own color, higher the picked-up color, live; Defaults puts
-    #     back 0.45 and Cancel the opening values, and the dye follows.
+    #     back the shipped default and Cancel the opening values, and the dye follows.
     panel, layout = open_panel()
     set_row(panel, 'goo_pickup_balance', .1)
     low = wait_option('goo_pickup_balance', lambda v: v < .2, 'the Pickup balance row')
@@ -351,8 +350,9 @@ try:
     check('on screen the band changes between them', norm(sub(px_low, px_high)) > 20, record['balance'])
     q = snapshot(panel); x0, y0 = origin(q)
     click(x0 + 86, y0 + q['panel']['height'] - 56); pointer(5, 5)   # Defaults
-    check('Defaults puts Pickup balance back at 0.45', abs(wait_option('goo_pickup_balance', lambda v: abs(v - .45) < .001,
-          'Defaults') - .45) < .001)
+    # The shipped default (core/config/scottland.ini, Settings row initial) is 0.5 since 02ecb346.
+    check('Defaults puts Pickup balance back at the shipped 0.5', abs(wait_option('goo_pickup_balance', lambda v: abs(v - .5) < .001,
+          'Defaults') - .5) < .001)
     tap('KEY_ESC')                                  # Cancel: the opening values
     wait_until(lambda: panel.poll() is not None, 'Cancel closed Settings')
     back = wait_option('goo_pickup_balance', lambda v: abs(v - .45) < .001, 'Cancel')
@@ -418,9 +418,16 @@ try:
     feedback_before = shot('5-before-repeat')
     before_px = [feedback_before(x, y) for x, y in feedback_points]
     before = [dye(x, y) for x, y in feedback_points]
+    counted = state()
     for _ in range(3):
         ipc('scottland/goo-state', {'water_coast': 6})
         rest('repeated pickup')
+    # Each coast ends asleep, whose backdrop copy runs the renderer's change reduction; an
+    # unchanged backdrop beneath the goo's own new color must count as no change.
+    after_coasts = state()
+    check('backdrop checks after the coasts count no change beneath the goo',
+          after_coasts['backdrop_changes'] == counted['backdrop_changes'],
+          {k: [counted[k], after_coasts[k]] for k in ('backdrop_checks', 'backdrop_changes')})
     after = [dye(x, y) for x, y in band('dye-a', distances['middle'])] + [dye(*film)]
     drift = max(abs(x - y) for p, q in zip(before, after) for x, y in zip(p, q))
     feedback_after = shot('5-after-repeat')
@@ -494,7 +501,13 @@ try:
     ipc('scottland/goo-state', {'pickup_reset': True})  # isolate from preceding scenarios' cooldown
     before = state()
     client_color('#d02090')
-    wait_until(lambda: state()['water_running'], 'natural pickup coast from client redraw')
+    started = wait_until(lambda: (lambda s: s['water_running'] and s)(state()), 'natural pickup coast from client redraw')
+    # Only a counted backdrop change starts this coast: the change reduction read more than
+    # the tolerated texels once, and checks stop while the coast runs.
+    check('one client redraw is counted as exactly one backdrop change',
+          started['backdrop_changes'] - before['backdrop_changes'] == 1 and
+          started['backdrop_checks'] > before['backdrop_checks'],
+          {k: [before[k], started[k]] for k in ('backdrop_checks', 'backdrop_changes')})
     # Diagnostic setup: ensure a useful transport tick precedes the injected last frame.
     wait_until(lambda: norm(sub(dye(*under_film), green_dye)) > .08, 'coast advanced before late-frame injection')
     def changed_film():

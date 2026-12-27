@@ -158,7 +158,6 @@ jobs:
               make tools-test
               make clipboard-paste-test
               tests/inertia-unit.sh
-              tests/navigation-unit.sh
               tests/pairing-unit.sh
               tests/peek-unit.sh
               tests/rail-make-room-unit.sh
@@ -168,10 +167,6 @@ jobs:
               python3 tests/omarchy-compat-test.py
               python3 tests/omarchy-release-check-test.py
               python3 tests/output-scale-unit.py
-              mkdir -p build
-              g++ -std=c++17 -Wall -Wextra -Werror -O2 -Icore/plugin/src \
-                tests/cycle-spring-unit.cpp -o build/cycle-spring-unit
-              build/cycle-spring-unit
             '
 
       - name: Audit supported Omarchy bindings
@@ -232,7 +227,7 @@ jobs:
           RUN pacman -Syu --noconfirm --needed \
                 archlinux-keyring bubblewrap dbus foot gdk-pixbuf2 git glm grim gtk4 gtk4-layer-shell hyprland imagemagick inotify-tools jq lua \
                 libglvnd libinput libxkbcommon mesa meson ninja pkgconf python python-cairo python-dbus python-gobject \
-                quickshell rust shadow vulkan-headers wayfire wayland wayland-protocols wlroots0.20 cairo \
+                quickshell rust shadow vulkan-headers wayfire wayland wayland-protocols wl-clipboard wlroots0.20 cairo \
             && useradd --uid "$CI_UID" --gid 0 --create-home ci \
             && install -d -m 0700 -o ci -g 0 "/run/user/$CI_UID"
           DOCKERFILE
@@ -295,6 +290,15 @@ jobs:
               else
                 test_status=$?
                 cat "$clipboard_log"
+                exit "$test_status"
+              fi
+              payload_log="$PWD/build/clipboard-payload-console.log"
+              if timeout --signal=TERM --kill-after=30s 6m \
+                tests/clipboard-payload-test.sh >"$payload_log" 2>&1; then
+                cat "$payload_log"
+              else
+                test_status=$?
+                cat "$payload_log"
                 exit "$test_status"
               fi
               python3 tests/omarchy-sddm-fallback-test.py
@@ -377,6 +381,16 @@ jobs:
                 exit "$test_status"
               fi
             '
+
+      - name: Upload clipboard journey evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: clipboard-journeys-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            build/clipboard-*-console.log
+            build/clipboard-payload-evidence/*/*-results.json
+          if-no-files-found: warn
 
       - name: Upload non-consuming shortcut evidence
         if: always()

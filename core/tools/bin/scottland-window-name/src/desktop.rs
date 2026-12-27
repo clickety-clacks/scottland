@@ -137,18 +137,18 @@ fn parse(source: &str) -> (Entry, Option<String>, Option<String>) {
         let Some((key, value)) = line.split_once('=') else {
             continue;
         };
-        let value = decode_value(value.trim());
+        let value = || decode_value(value.trim());
         match key.trim() {
-            "Name" => name = Some(value),
+            "Name" => name = Some(value()),
             "Categories" => {
-                categories = value
+                categories = value()
                     .split(';')
                     .filter(|category| !category.is_empty())
                     .map(str::to_string)
                     .collect();
             }
-            "StartupWMClass" => startup_class = Some(value),
-            "Exec" => exec_name = first_exec_name(&value),
+            "StartupWMClass" => startup_class = Some(value()),
+            "Exec" => exec_name = first_exec_name(&value()),
             _ => {}
         }
     }

@@ -5700,122 +5700,74 @@ class scottland_plugin_t : public wf::plugin_interface_t,
     // click, center resize, and WK39 hold forms whether or not three-finger gestures are enabled.
     wf::option_wrapper_t<bool> touchpad_gestures{"scottland/touchpad_gestures"};
     bool swipe_moving = false;
-    bool middle_pending  = false;  // touchpad clickfinger press awaiting a click, resize, or hold
-    bool middle_dragging = false;
-    bool middle_resizing = false;
-    bool middle_consumed = false;
-    wf::pointf_t middle_origin;
-    std::weak_ptr<wf::view_interface_t> middle_view;
-    wlr_input_device *middle_device = nullptr;
-    wlr_surface *middle_surface = nullptr;
-    bool middle_hold_armed = false;
-    uint32_t middle_hold_began = 0;
-    uint64_t middle_hold_partner = 0;
+
+    // Who owns a hold or an offer: only its own device's release, lift, swipe or cancel acts on
+    // it; another device, or a gesture with another finger count, never takes it over.
+    struct hold_owner_t
+    {
+        enum kind_t { pointer, touchpad, tablet } kind = pointer;
+        wlr_input_device *device = nullptr;
+    };
+
+    enum class middle_phase_t { idle, pending, dragging, resizing, consumed };
+    struct middle_press_t
+    {
+        hold_owner_t owner;
+        middle_phase_t phase = middle_phase_t::idle;
+        wf::pointf_t origin{};
+        std::weak_ptr<wf::view_interface_t> view;
+        wlr_surface *surface = nullptr;
+        uint64_t partner = 0;
+        uint32_t began = 0;
+        bool hold_armed = false;
+
+        bool is(hold_owner_t::kind_t kind, middle_phase_t expected) const
+        {
+            return owner.kind == kind && phase == expected;
+        }
+
+        // Tablet delivery straddles Wayfire's button processing and its post-event signal.
+        wf::output_t *output = nullptr;
+        wf::pointf_t release_point{};
+        bool release_pending = false;
+        bool replay_before_release = false;
+        bool restore_cursor = false;
+    } middle;
     wf::wl_timer<false> middle_hold_timer;
-    bool mouse_middle_pending = false;
-    bool mouse_middle_dragging = false;
-    bool mouse_middle_consumed = false;
-    wf::pointf_t mouse_middle_origin;
-    std::weak_ptr<wf::view_interface_t> mouse_middle_view;
-    wlr_input_device *mouse_middle_device = nullptr;
-    wlr_surface *mouse_middle_surface = nullptr;
-    bool mouse_middle_hold_armed = false;
-    uint32_t mouse_middle_hold_began = 0;
-    uint64_t mouse_middle_hold_partner = 0;
-    wf::wl_timer<false> mouse_middle_hold_timer;
-    bool tablet_middle_pending = false;
-    bool tablet_middle_dragging = false;
-    bool tablet_middle_consumed = false;
-    bool tablet_middle_release_pending = false;
-    bool tablet_middle_replay_before_release = false;
-    bool tablet_middle_restore_cursor = false;
-    wf::pointf_t tablet_middle_origin;
-    wf::pointf_t tablet_middle_release_point;
-    std::weak_ptr<wf::view_interface_t> tablet_middle_view;
-    wlr_input_device *tablet_middle_device = nullptr;
-    wlr_surface *tablet_middle_surface = nullptr;
-    wf::output_t *tablet_middle_output = nullptr;
-    bool tablet_middle_hold_armed = false;
-    uint32_t tablet_middle_hold_began = 0;
-    uint64_t tablet_middle_hold_partner = 0;
-    wf::wl_timer<false> tablet_middle_hold_timer;
     bool test_touchpad_pointers = false;  // scottland/test-input: count every pointer as a touchpad
 
-    bool touchpad_middle_active() const
+    void disarm_middle_hold()
     {
-        return middle_pending || middle_dragging || middle_resizing || middle_consumed;
+        if (!middle.hold_armed) return;
+        middle.hold_armed = false;
+        middle_hold_timer.disconnect();
+        cancel_hold_ring(false);
     }
 
-    bool mouse_middle_active() const
+    void clear_middle_press()
     {
-        return mouse_middle_pending || mouse_middle_dragging || mouse_middle_consumed;
+        disarm_middle_hold();
+        middle = {};
     }
 
-    bool tablet_middle_active() const
+    void begin_middle_press(hold_owner_t owner, wf::pointf_t origin, wayfire_toplevel_view view,
+        wlr_surface *recipient, uint64_t partner)
     {
-        return tablet_middle_pending || tablet_middle_dragging || tablet_middle_consumed ||
-            tablet_middle_release_pending;
-    }
-
-    bool middle_gesture_active() const
-    {
-        return touchpad_middle_active() || mouse_middle_active() || tablet_middle_active();
-    }
-
-    void clear_touchpad_middle_gesture()
-    {
-        if (middle_hold_armed)
+        middle.owner = owner;
+        middle.phase = middle_phase_t::pending;
+        middle.origin = origin;
+        middle.view = view->weak_from_this();
+        middle.surface = recipient;
+        middle.partner = partner;
+        if (partner)
         {
-            middle_hold_armed = false;
-            middle_hold_timer.disconnect();
-            cancel_hold_ring(false);
+            middle.began = now_msec();
+            middle.hold_armed = true;
+            auto link = link_of_widget(view);
+            uint32_t delay = hold_delay_ms();
+            middle_hold_timer.set_timeout(delay, [this] () { start_middle_hold(); });
+            start_hold_ring(0, link ? link->window_id : view->get_id(), 0, delay);
         }
-        middle_pending = false;
-        middle_dragging = false;
-        middle_resizing = false;
-        middle_consumed = false;
-        middle_view.reset();
-        middle_device = nullptr;
-        middle_surface = nullptr;
-        middle_hold_partner = 0;
-    }
-
-    void clear_mouse_middle_gesture()
-    {
-        if (mouse_middle_hold_armed)
-        {
-            mouse_middle_hold_armed = false;
-            mouse_middle_hold_timer.disconnect();
-            cancel_hold_ring(false);
-        }
-        mouse_middle_pending = false;
-        mouse_middle_dragging = false;
-        mouse_middle_consumed = false;
-        mouse_middle_view.reset();
-        mouse_middle_device = nullptr;
-        mouse_middle_surface = nullptr;
-        mouse_middle_hold_partner = 0;
-    }
-
-    void clear_tablet_middle_gesture()
-    {
-        if (tablet_middle_hold_armed)
-        {
-            tablet_middle_hold_armed = false;
-            tablet_middle_hold_timer.disconnect();
-            cancel_hold_ring(false);
-        }
-        tablet_middle_pending = false;
-        tablet_middle_dragging = false;
-        tablet_middle_consumed = false;
-        tablet_middle_release_pending = false;
-        tablet_middle_replay_before_release = false;
-        tablet_middle_restore_cursor = false;
-        tablet_middle_view.reset();
-        tablet_middle_device = nullptr;
-        tablet_middle_surface = nullptr;
-        tablet_middle_output = nullptr;
-        tablet_middle_hold_partner = 0;
     }
 
     bool is_touchpad(wlr_input_device *device)
@@ -6017,7 +5969,7 @@ class scottland_plugin_t : public wf::plugin_interface_t,
         resting_hold.reset(); resting_hold_expiry.disconnect();
         LOGI("scottland: touchpad swipe began: ", fingers, " fingers", resting ?
             ", continuing a three-finger hold of " + std::to_string(int32_t(now_msec() - resting->began)) + " ms" : "");
-        if (!touchpad_gestures || (fingers != 3) || drag->view || swipe_moving || middle_gesture_active())
+        if (!touchpad_gestures || (fingers != 3) || drag->view || swipe_moving || middle.owner.device)
         {
             cancel_hold_ring(false);
             return;
@@ -6112,7 +6064,7 @@ class scottland_plugin_t : public wf::plugin_interface_t,
         uint64_t window = view ? (link ? link->window_id : view->get_id()) : 0;
         const char *refused = !touchpad_gestures ? "touchpad gestures are off" : fingers != 3 ? "not three fingers" :
             !is_touchpad(device) ? "not a touchpad" : (drag->view || swipe_moving || hold_offer) ? "a drag or an offer is running" :
-            middle_gesture_active() ? "a middle-button click or drag came first" :
+            middle.owner.device ? "a middle-button click or drag came first" :
             !model.windows.count(window) ? "no window under the pointer" : nullptr;
         LOGI("scottland: touchpad hold began: ", fingers, " fingers on window ", window, refused ? ", ignored: " : "",
             refused ? refused : "");
@@ -6241,142 +6193,56 @@ class scottland_plugin_t : public wf::plugin_interface_t,
     wf::signal::connection_t<wf::input_event_signal<wlr_pointer_button_event>> on_middle_button =
         [=] (wf::input_event_signal<wlr_pointer_button_event> *ev)
     {
-        if (ev->event->state == WL_POINTER_BUTTON_STATE_PRESSED && is_touchpad(ev->device))
+        bool pressed = ev->event->state == WL_POINTER_BUTTON_STATE_PRESSED;
+        if (!pressed && ev->event->button != BTN_MIDDLE) return;
+        bool touchpad = is_touchpad(ev->device);
+        if (pressed && touchpad)
             cancel_touchpad_hold(); // a click came first (R3)
-        if (ev->event->button != BTN_MIDDLE)
+        if (ev->event->button != BTN_MIDDLE || !ev->device ||
+            (!touchpad && ev->device->type != WLR_INPUT_DEVICE_POINTER))
         {
             return;
         }
 
-        if (is_touchpad(ev->device))
+        auto kind = touchpad ? hold_owner_t::touchpad : hold_owner_t::pointer;
+        if (pressed)
         {
-            if (ev->event->state == WL_POINTER_BUTTON_STATE_PRESSED)
-            {
-                if ((ev->mode != wf::input_event_processing_mode_t::FULL) ||
-                    middle_gesture_active() || !ev->device || drag->view || pointer_focus_is_layer_shell())
-                {
-                    return;
-                }
-
-                auto view = middle_press_target();
-                if (!view || !(view->get_allowed_actions() & wf::VIEW_ALLOW_MOVE))
-                {
-                    return;  // no movable target: let an ordinary middle click reach the app
-                }
-
-                auto seat = wf::get_core().get_current_seat();
-                middle_pending = true;
-                middle_origin  = wf::get_core().get_cursor_position();
-                middle_view    = view->weak_from_this();
-                middle_device  = ev->device;
-                middle_surface = seat ? seat->pointer_state.focused_surface : nullptr;
-                middle_hold_partner = focused_app();
-                if (middle_hold_partner)
-                {
-                    middle_hold_began = now_msec();
-                    middle_hold_armed = true;
-                    auto link = link_of_widget(view);
-                    uint64_t window = link ? link->window_id : view->get_id();
-                    uint32_t delay = hold_delay_ms();
-                    middle_hold_timer.set_timeout(delay, [this] () { start_touchpad_middle_hold(); });
-                    start_hold_ring(0, window, 0, delay);
-                }
-                ev->mode = wf::input_event_processing_mode_t::IGNORE;
-            } else if ((ev->event->state == WL_POINTER_BUTTON_STATE_RELEASED) && (ev->device == middle_device))
-            {
-                if (middle_pending)
-                {
-                    auto release = wf::get_core().get_cursor_position();
-                    auto press = middle_origin;
-                    auto recipient = middle_surface;
-                    auto target = wf::toplevel_cast(middle_view.lock());
-                    clear_touchpad_middle_gesture();
-                    ev->mode = wf::input_event_processing_mode_t::IGNORE;
-                    replay_middle_click(press, release, recipient, target);
-                } else if (middle_dragging)
-                {
-                    // The post-event handler ends the live drag for this exact owner device.
-                    ev->mode = wf::input_event_processing_mode_t::IGNORE;
-                } else if (middle_resizing)
-                {
-                    // Let center_resize_t receive the owning button release and end the resize.
-                    clear_touchpad_middle_gesture();
-                } else if (middle_consumed)
-                {
-                    clear_touchpad_middle_gesture();
-                    ev->mode = wf::input_event_processing_mode_t::IGNORE;
-                }
-            }
-
-            return;
-        }
-
-        // Tablet tools and other non-mouse devices keep their native middle-button behavior.
-        if (!ev->device || (ev->device->type != WLR_INPUT_DEVICE_POINTER))
-        {
-            return;
-        }
-
-        if (ev->event->state == WL_POINTER_BUTTON_STATE_PRESSED)
-        {
-            if ((ev->mode != wf::input_event_processing_mode_t::FULL) || middle_gesture_active() ||
-                !ev->device || drag->view)
-            {
-                return;
-            }
-
-            if (pointer_focus_is_layer_shell())
-            {
-                return;  // layer-shell clients are not framed Scottland windows
-            }
-
+            if (ev->mode != wf::input_event_processing_mode_t::FULL || middle.owner.device ||
+                drag->view || pointer_focus_is_layer_shell()) return;
             auto view = middle_press_target();
+            if (!view || !(view->get_allowed_actions() & wf::VIEW_ALLOW_MOVE)) return;
+            // A press on the halo has no client recipient but can still start a move.
             auto seat = wf::get_core().get_current_seat();
-            auto recipient = seat ? seat->pointer_state.focused_surface : nullptr;
-            if (!view || !(view->get_allowed_actions() & wf::VIEW_ALLOW_MOVE))
-            {
-                return;  // only a movable framed window can claim the middle press
-            }
-
-            // Withhold a real middle press until it resolves to a click or a live move.
-            mouse_middle_pending = true;
-            mouse_middle_origin  = wf::get_core().get_cursor_position();
-            mouse_middle_view    = view->weak_from_this();
-            mouse_middle_device  = ev->device;
-            mouse_middle_hold_partner = focused_app();
-            if (mouse_middle_hold_partner)
-            {
-                mouse_middle_hold_began = now_msec();
-                mouse_middle_hold_armed = true;
-                auto link = link_of_widget(view);
-                uint64_t window = link ? link->window_id : view->get_id();
-                uint32_t delay = hold_delay_ms();
-                mouse_middle_hold_timer.set_timeout(delay, [this] () { start_mouse_middle_hold(); });
-                start_hold_ring(0, window, 0, delay);
-            }
-            // A press on the frame halo has no focused client surface, but can still start a
-            // move. replay_middle_click() deliberately ignores a null recipient on release.
-            mouse_middle_surface = recipient;
+            begin_middle_press({kind, ev->device}, wf::get_core().get_cursor_position(), view,
+                seat ? seat->pointer_state.focused_surface : nullptr, focused_app());
             ev->mode = wf::input_event_processing_mode_t::IGNORE;
-        } else if ((ev->event->state == WL_POINTER_BUTTON_STATE_RELEASED) && (ev->device == mouse_middle_device))
+        } else if (ev->event->state == WL_POINTER_BUTTON_STATE_RELEASED &&
+            middle.owner.kind == kind && middle.owner.device == ev->device)
         {
-            if (mouse_middle_pending)
+            switch (middle.phase)
             {
+              case middle_phase_t::pending:
+              {
                 auto release = wf::get_core().get_cursor_position();
-                auto press = mouse_middle_origin;
-                auto recipient = mouse_middle_surface;
-                auto target = wf::toplevel_cast(mouse_middle_view.lock());
-                clear_mouse_middle_gesture();
+                auto press = middle.origin;
+                auto recipient = middle.surface;
+                auto target = wf::toplevel_cast(middle.view.lock());
+                clear_middle_press();
                 ev->mode = wf::input_event_processing_mode_t::IGNORE;
                 replay_middle_click(press, release, recipient, target);
-            } else if (mouse_middle_dragging)
-            {
-                // The post-event handler ends the drag for this exact owner device.
-                ev->mode = wf::input_event_processing_mode_t::IGNORE;
-            } else if (mouse_middle_consumed)
-            {
-                clear_mouse_middle_gesture();
-                ev->mode = wf::input_event_processing_mode_t::IGNORE;
+                break;
+              }
+              case middle_phase_t::resizing:
+                clear_middle_press(); // the resize grab must receive its release
+                break;
+              case middle_phase_t::consumed:
+                clear_middle_press();
+                [[fallthrough]];
+              case middle_phase_t::dragging:
+                ev->mode = wf::input_event_processing_mode_t::IGNORE; // drag ends post-event
+                break;
+              case middle_phase_t::idle:
+                break;
             }
         }
     };
@@ -6395,7 +6261,7 @@ class scottland_plugin_t : public wf::plugin_interface_t,
 
         if (ev->event->state == WLR_BUTTON_PRESSED)
         {
-            if ((ev->mode != wf::input_event_processing_mode_t::FULL) || middle_gesture_active() ||
+            if ((ev->mode != wf::input_event_processing_mode_t::FULL) || middle.owner.device ||
                 !ev->device || drag->view)
             {
                 return;
@@ -6417,7 +6283,7 @@ class scottland_plugin_t : public wf::plugin_interface_t,
 
             auto recipient = middle_surface_at(press);
             // Save focus before the output switch or drag activation can raise the target.
-            tablet_middle_hold_partner = focused_app();
+            auto partner = focused_app();
             // Output focus is owned by Wayfire's core seat wrapper, not wlr_seat.
             wf::get_core().seat->focus_output(output);
             if (!drag->begin_input_capture(output))
@@ -6427,198 +6293,120 @@ class scottland_plugin_t : public wf::plugin_interface_t,
 
             drag->set_input(-1, true, BTN_MIDDLE, true, ev->device, false, true);
             drag->set_pending_drag(press);
-            tablet_middle_pending = true;
-            tablet_middle_origin = press;
-            tablet_middle_view = view->weak_from_this();
-            tablet_middle_device = ev->device;
-            tablet_middle_surface = recipient;
-            tablet_middle_output = output;
-            if (tablet_middle_hold_partner)
-            {
-                tablet_middle_hold_began = now_msec();
-                tablet_middle_hold_armed = true;
-                auto link = link_of_widget(view);
-                uint64_t window = link ? link->window_id : view->get_id();
-                uint32_t delay = hold_delay_ms();
-                tablet_middle_hold_timer.set_timeout(delay, [this] () { start_tablet_middle_hold(); });
-                start_hold_ring(0, window, 0, delay);
-            }
+            middle.output = output;
+            begin_middle_press({hold_owner_t::tablet, ev->device}, press, view, recipient, partner);
             return;
         }
 
-        if ((ev->event->state != WLR_BUTTON_RELEASED) || (ev->device != tablet_middle_device) ||
-            (!tablet_middle_pending && !tablet_middle_dragging && !tablet_middle_consumed))
+        if ((ev->event->state != WLR_BUTTON_RELEASED) || (ev->device != middle.owner.device) ||
+            middle.owner.kind != hold_owner_t::tablet || middle.phase == middle_phase_t::idle)
         {
             return;
         }
 
         auto& core = wf::get_core();
-        tablet_middle_release_point = core.get_cursor_position();
-        tablet_middle_replay_before_release = false;
-        tablet_middle_restore_cursor = false;
+        middle.release_point = core.get_cursor_position();
+        middle.replay_before_release = false;
+        middle.restore_cursor = false;
 
-        if (tablet_middle_pending)
+        if (middle.phase == middle_phase_t::pending)
         {
-            auto target = wf::toplevel_cast(tablet_middle_view.lock());
-            if (tablet_middle_surface && target && target->is_mapped())
+            auto target = wf::toplevel_cast(middle.view.lock());
+            if (middle.surface && target && target->is_mapped())
             {
                 auto capture_node = drag->get_tablet_capture_node();
-                auto release_output = core.output_layout->find_closest_output(tablet_middle_release_point);
-                bool warp_to_press = (middle_surface_at(tablet_middle_release_point, capture_node) != tablet_middle_surface) ||
-                    (release_output != tablet_middle_output);
+                auto release_output = core.output_layout->find_closest_output(middle.release_point);
+                bool warp_to_press = (middle_surface_at(middle.release_point, capture_node) != middle.surface) ||
+                    (release_output != middle.output);
                 if (warp_to_press)
                 {
-                    core.warp_cursor(tablet_middle_origin);
-                    tablet_middle_restore_cursor = true;
+                    core.warp_cursor(middle.origin);
+                    middle.restore_cursor = true;
                 }
 
-                if (middle_surface_at(core.get_cursor_position(), capture_node) == tablet_middle_surface)
+                if (middle_surface_at(core.get_cursor_position(), capture_node) == middle.surface)
                 {
                     // Removing the grab refocuses the original tablet surface synchronously.
                     // wlroots then replays the held press there, before Wayfire forwards release.
                     drag->cancel_input_capture();
-                    tablet_middle_replay_before_release = true;
+                    middle.replay_before_release = true;
                 }
             }
         }
 
-        tablet_middle_pending = false;
-        tablet_middle_release_pending = true;
+        if (middle.phase == middle_phase_t::pending) middle.phase = middle_phase_t::idle;
+        middle.release_pending = true;
     };
 
     wf::signal::connection_t<wf::post_input_event_signal<wlr_tablet_tool_button_event>> on_tablet_middle_button_post =
         [=] (wf::post_input_event_signal<wlr_tablet_tool_button_event> *ev)
     {
         if ((ev->event->button != BTN_MIDDLE) || (ev->event->state != WLR_BUTTON_RELEASED) ||
-            (ev->device != tablet_middle_device) || !tablet_middle_release_pending)
+            (ev->device != middle.owner.device) || !middle.release_pending)
         {
             return;
         }
 
-        if (tablet_middle_dragging)
+        if (middle.phase == middle_phase_t::dragging)
         {
             drag->handle_input_released();
-        } else if (!tablet_middle_replay_before_release)
+        } else if (!middle.replay_before_release)
         {
             // The release has already left wlroots' pressed-button set. Unmapping or covering
             // the original recipient therefore cannot replay the click to another surface.
             drag->cancel_input_capture();
         }
 
-        if (tablet_middle_restore_cursor)
+        if (middle.restore_cursor)
         {
-            wf::get_core().warp_cursor(tablet_middle_release_point);
+            wf::get_core().warp_cursor(middle.release_point);
         }
 
-        clear_tablet_middle_gesture();
+        clear_middle_press();
         drag->set_input();
     };
 
-    void check_tablet_middle_drag(wlr_input_device *device)
+    // The touchpad transfers to center resize at 8 px. Mouse and tablet move only past 12 px.
+    void middle_motion(wlr_input_device *device, bool tablet)
     {
-        if (!tablet_middle_pending || (device != tablet_middle_device))
-        {
+        if (!device || device != middle.owner.device || tablet != (middle.owner.kind == hold_owner_t::tablet))
             return;
-        }
 
-        auto cursor = wf::get_core().get_cursor_position();
-        if (std::hypot(cursor.x - tablet_middle_origin.x, cursor.y - tablet_middle_origin.y) <= 12.0)
+        if (middle.phase == middle_phase_t::pending)
         {
-            return;
-        }
+            auto cursor = wf::get_core().get_cursor_position();
+            double travel = std::hypot(cursor.x - middle.origin.x, cursor.y - middle.origin.y);
+            bool resize = middle.owner.kind == hold_owner_t::touchpad;
+            if (resize ? travel < 8.0 : travel <= 12.0) return;
 
-        if (tablet_middle_hold_armed)
-        {
-            tablet_middle_hold_armed = false;
-            tablet_middle_hold_timer.disconnect();
-            cancel_hold_ring(false);
-        }
-        tablet_middle_pending = false;
-        auto view = wf::toplevel_cast(tablet_middle_view.lock());
-        if (!drag->view && view && view->is_mapped() && (view->get_allowed_actions() & wf::VIEW_ALLOW_MOVE))
-        {
-            drag->set_pending_drag(tablet_middle_origin);
-            drag->start_drag(view); // adopts the pending tablet capture without an ungrab gap
-        }
+            disarm_middle_hold();
+            middle.phase = middle_phase_t::consumed; // suppress release if transfer fails
+            auto view = wf::toplevel_cast(middle.view.lock());
+            if (resize)
+            {
+                auto output = view ? view->get_output() : nullptr;
+                if (!drag->view && output && output_instance.count(output) &&
+                    output_instance[output]->start(view, BTN_MIDDLE, 1, -1))
+                    middle.phase = middle_phase_t::resizing;
+                return;
+            }
 
-        tablet_middle_dragging = bool(drag->view) && (drag->view == view);
-        tablet_middle_consumed = !tablet_middle_dragging;
-        if (tablet_middle_dragging)
-        {
-            model.drag.input_override = tablet_middle_origin;
-            note_drag_start();
+            if (!drag->view && view && view->is_mapped() && (view->get_allowed_actions() & wf::VIEW_ALLOW_MOVE))
+            {
+                // The tablet adopts the grab it has held since the press, without an ungrab gap.
+                if (!tablet) drag->set_input(-1, true, BTN_MIDDLE, true, device);
+                drag->set_pending_drag(middle.origin);
+                drag->start_drag(view);
+            }
+            if (drag->view && drag->view == view)
+            {
+                middle.phase = middle_phase_t::dragging;
+                model.drag.input_override = middle.origin;
+                note_drag_start();
+            }
         }
-    }
-
-    void check_touchpad_middle_resize(wlr_input_device *device)
-    {
-        if (!middle_pending || (device != middle_device))
-        {
-            return;
-        }
-
-        auto cursor = wf::get_core().get_cursor_position();
-        if (std::hypot(cursor.x - middle_origin.x, cursor.y - middle_origin.y) < 8.0)
-        {
-            return;
-        }
-
-        if (middle_hold_armed)
-        {
-            middle_hold_armed = false;
-            middle_hold_timer.disconnect();
-            cancel_hold_ring(false);
-        }
-        middle_pending = false;
-        auto view = wf::toplevel_cast(middle_view.lock());
-        auto output = view ? view->get_output() : nullptr;
-        if (!drag->view && output && output_instance.count(output) &&
-            output_instance[output]->start(view, BTN_MIDDLE, 1, -1))
-        {
-            middle_resizing = true;
-        } else
-        {
-            // The withheld press must not be followed by an unmatched client release.
-            middle_consumed = true;
-        }
-    }
-
-    void check_mouse_middle_drag(wlr_input_device *device)
-    {
-        if (!mouse_middle_pending || (device != mouse_middle_device))
-        {
-            return;
-        }
-
-        auto cursor = wf::get_core().get_cursor_position();
-        if (std::hypot(cursor.x - mouse_middle_origin.x, cursor.y - mouse_middle_origin.y) <= 12.0)
-        {
-            return;
-        }
-
-        if (mouse_middle_hold_armed)
-        {
-            mouse_middle_hold_armed = false;
-            mouse_middle_hold_timer.disconnect();
-            cancel_hold_ring(false);
-        }
-        mouse_middle_pending = false;
-        auto view = wf::toplevel_cast(mouse_middle_view.lock());
-        if (!drag->view && view && view->is_mapped() && (view->get_allowed_actions() & wf::VIEW_ALLOW_MOVE))
-        {
-            // Start at the press point so the original grab point stays under the pointer.
-            drag->set_input(-1, true, BTN_MIDDLE, true, mouse_middle_device);
-            drag->set_pending_drag(mouse_middle_origin);
-            drag->start_drag(view);
-        }
-
-        mouse_middle_dragging = bool(drag->view) && (drag->view == view);
-        mouse_middle_consumed = !mouse_middle_dragging;
-        if (mouse_middle_dragging)
-        {
-            model.drag.input_override = mouse_middle_origin;
-            note_drag_start();
-        }
+        if (middle.phase == middle_phase_t::dragging)
+            drag->handle_motion(wf::get_core().get_cursor_position());
     }
 
     // Long press to lift (L25). A finger held still on a window for lift_delay ms lifts it: the
@@ -7140,6 +6928,20 @@ class scottland_plugin_t : public wf::plugin_interface_t,
         });
     }
 
+    void describe_middle_press(wf::json_t& reply) const
+    {
+        reply["middle_pending"] = middle.is(hold_owner_t::touchpad, middle_phase_t::pending);
+        reply["middle_dragging"] = middle.is(hold_owner_t::touchpad, middle_phase_t::dragging);
+        reply["middle_resizing"] = middle.is(hold_owner_t::touchpad, middle_phase_t::resizing);
+        reply["middle_consumed"] = middle.is(hold_owner_t::touchpad, middle_phase_t::consumed);
+        reply["mouse_middle_pending"] = middle.is(hold_owner_t::pointer, middle_phase_t::pending);
+        reply["mouse_middle_dragging"] = middle.is(hold_owner_t::pointer, middle_phase_t::dragging);
+        reply["mouse_middle_consumed"] = middle.is(hold_owner_t::pointer, middle_phase_t::consumed);
+        reply["tablet_middle_pending"] = middle.is(hold_owner_t::tablet, middle_phase_t::pending);
+        reply["tablet_middle_dragging"] = middle.is(hold_owner_t::tablet, middle_phase_t::dragging);
+        reply["tablet_middle_consumed"] = middle.is(hold_owner_t::tablet, middle_phase_t::consumed);
+    }
+
     // Isolated test sessions only: a virtual touchpad that emits wlroots' touchpad and pointer
     // events (hold, swipe, motion, button) through Wayfire's real input path.
     wf::ipc::method_callback test_touchpad_input = [=] (wf::json_t data) -> wf::json_t
@@ -7167,16 +6969,7 @@ class scottland_plugin_t : public wf::plugin_interface_t,
         auto reply = wf::ipc::json_ok();
         reply["hold_pending"] = bool(touchpad_hold);
         reply["swipe_moving"] = swipe_moving;
-        reply["middle_pending"] = middle_pending;
-        reply["middle_dragging"] = middle_dragging;
-        reply["middle_resizing"] = middle_resizing;
-        reply["middle_consumed"] = middle_consumed;
-        reply["mouse_middle_pending"] = mouse_middle_pending;
-        reply["mouse_middle_dragging"] = mouse_middle_dragging;
-        reply["mouse_middle_consumed"] = mouse_middle_consumed;
-        reply["tablet_middle_pending"] = tablet_middle_pending;
-        reply["tablet_middle_dragging"] = tablet_middle_dragging;
-        reply["tablet_middle_consumed"] = tablet_middle_consumed;
+        describe_middle_press(reply);
         reply["dragging"] = bool(drag->view);
         return reply;
     };
@@ -7226,16 +7019,7 @@ class scottland_plugin_t : public wf::plugin_interface_t,
 
         auto reply = wf::ipc::json_ok();
         reply["swipe_moving"]    = swipe_moving;
-        reply["middle_pending"]  = middle_pending;
-        reply["middle_dragging"] = middle_dragging;
-        reply["middle_resizing"] = middle_resizing;
-        reply["middle_consumed"] = middle_consumed;
-        reply["mouse_middle_pending"] = mouse_middle_pending;
-        reply["mouse_middle_dragging"] = mouse_middle_dragging;
-        reply["mouse_middle_consumed"] = mouse_middle_consumed;
-        reply["tablet_middle_pending"] = tablet_middle_pending;
-        reply["tablet_middle_dragging"] = tablet_middle_dragging;
-        reply["tablet_middle_consumed"] = tablet_middle_consumed;
+        describe_middle_press(reply);
         reply["hold_armed"] = hold_finger >= 0;
         if (getenv("SCOTTLAND_TEST_MODEL"))
         {
@@ -7268,52 +7052,29 @@ class scottland_plugin_t : public wf::plugin_interface_t,
         }
 
         wf::scene::node_ptr excluded_grab;
-        if (tablet_middle_pending) excluded_grab = drag->get_tablet_capture_node();
+        if (middle.is(hold_owner_t::tablet, middle_phase_t::pending))
+            excluded_grab = drag->get_tablet_capture_node();
         return middle_hit_target_at({data["x"].as_double(), data["y"].as_double()}, excluded_grab);
     };
 
     wf::signal::connection_t<wf::post_input_event_signal<wlr_pointer_motion_event>> on_motion =
         [=] (wf::post_input_event_signal<wlr_pointer_motion_event> *ev)
     {
-        check_mouse_middle_drag(ev->device);
-        if (mouse_middle_dragging && (ev->device == mouse_middle_device))
-        {
-            drag->handle_motion(wf::get_core().get_cursor_position());
-        }
-        check_touchpad_middle_resize(ev->device);
-        if (middle_dragging && (ev->device == middle_device))
-        {
-            drag->handle_motion(wf::get_core().get_cursor_position());
-        }
-
+        middle_motion(ev->device, false);
         track_pointer();
         update_note_visuals();
     };
     wf::signal::connection_t<wf::post_input_event_signal<wlr_pointer_motion_absolute_event>> on_motion_abs =
         [=] (wf::post_input_event_signal<wlr_pointer_motion_absolute_event> *ev)
     {
-        check_mouse_middle_drag(ev->device);
-        if (mouse_middle_dragging && (ev->device == mouse_middle_device))
-        {
-            drag->handle_motion(wf::get_core().get_cursor_position());
-        }
-        check_touchpad_middle_resize(ev->device);
-        if (middle_dragging && (ev->device == middle_device))
-        {
-            drag->handle_motion(wf::get_core().get_cursor_position());
-        }
-
+        middle_motion(ev->device, false);
         track_pointer();
         update_note_visuals();
     };
     wf::signal::connection_t<wf::post_input_event_signal<wlr_tablet_tool_axis_event>> on_tablet_axis =
         [=] (wf::post_input_event_signal<wlr_tablet_tool_axis_event> *ev)
     {
-        check_tablet_middle_drag(ev->device);
-        if (tablet_middle_dragging && (ev->device == tablet_middle_device))
-        {
-            drag->handle_motion(wf::get_core().get_cursor_position());
-        }
+        middle_motion(ev->device, true);
         track_pointer();
         update_note_visuals();
     };
@@ -7322,17 +7083,10 @@ class scottland_plugin_t : public wf::plugin_interface_t,
     {
         if (ev->event->state == WL_POINTER_BUTTON_STATE_RELEASED)
         {
-            if (middle_dragging && (ev->event->button == BTN_MIDDLE) &&
-                (ev->device == middle_device))
+            if (middle.phase == middle_phase_t::dragging && middle.owner.kind != hold_owner_t::tablet &&
+                ev->event->button == BTN_MIDDLE && ev->device == middle.owner.device)
             {
-                clear_touchpad_middle_gesture();
-                drag->handle_input_released();
-            }
-
-            if (mouse_middle_dragging && (ev->event->button == BTN_MIDDLE) &&
-                (ev->device == mouse_middle_device))
-            {
-                clear_mouse_middle_gesture();
+                clear_middle_press();
                 drag->handle_input_released();
             }
 
@@ -7359,43 +7113,15 @@ class scottland_plugin_t : public wf::plugin_interface_t,
     wf::signal::connection_t<wf::input_device_removed_signal> on_middle_device_removed =
         [this] (wf::input_device_removed_signal *ev)
     {
-        if (ev->device && (ev->device->get_wlr_handle() == middle_device))
-        {
-            bool was_dragging = middle_dragging;
-            if (was_dragging && hold_offer && hold_offer->active &&
-                (hold_offer->owner.device == middle_device))
-            {
-                model.drag.cancelled = true;
-            }
-            clear_touchpad_middle_gesture();
-            if (was_dragging) drag->handle_input_released();
-        }
-
-        if (ev->device && (ev->device->get_wlr_handle() == mouse_middle_device))
-        {
-            bool was_dragging = mouse_middle_dragging;
-            if (was_dragging && hold_offer && hold_offer->active &&
-                (hold_offer->owner.device == mouse_middle_device))
-            {
-                model.drag.cancelled = true;
-            }
-            clear_mouse_middle_gesture();
-            if (was_dragging) drag->handle_input_released();
-        }
-
-        if (ev->device && (ev->device->get_wlr_handle() == tablet_middle_device))
-        {
-            bool was_dragging = tablet_middle_dragging;
-            if (was_dragging && hold_offer && hold_offer->active &&
-                (hold_offer->owner.device == tablet_middle_device))
-            {
-                model.drag.cancelled = true;
-            }
-            clear_tablet_middle_gesture();
-            if (was_dragging) drag->handle_input_released();
-            else drag->cancel_input_capture();
-            drag->set_input();
-        }
+        if (!middle.owner.device || !ev->device || ev->device->get_wlr_handle() != middle.owner.device) return;
+        bool dragging = middle.phase == middle_phase_t::dragging;
+        bool tablet = middle.owner.kind == hold_owner_t::tablet;
+        if (dragging && hold_offer && hold_offer->active && hold_offer->owner.device == middle.owner.device)
+            model.drag.cancelled = true;
+        clear_middle_press();
+        if (dragging) drag->handle_input_released();
+        else if (tablet) drag->cancel_input_capture();
+        if (tablet) drag->set_input();
     };
 
     wf::option_wrapper_t<wf::buttonbinding_t> move_button{"scottland/move"};
@@ -7443,13 +7169,6 @@ class scottland_plugin_t : public wf::plugin_interface_t,
     // is an ordinary drag; letting go first is a click. A fired hold is an offer (below). Touch
     // drags start from a long press already (L25) and keep that meaning.
     static constexpr double HOLD_WOBBLE = 12.0;  // logical px: hands and resting fingers jitter
-    // Who owns a hold or an offer: only its own device's release, lift, swipe or cancel acts on
-    // it; another device, or a gesture with another finger count, never takes it over.
-    struct hold_owner_t
-    {
-        enum kind_t { pointer, touchpad, tablet } kind = pointer;
-        wlr_input_device *device = nullptr;
-    };
     struct drag_hold_t
     {
         uint64_t window = 0, partner = 0;
@@ -7579,94 +7298,23 @@ class scottland_plugin_t : public wf::plugin_interface_t,
         return true;
     }
 
-    void start_touchpad_middle_hold()
+    void start_middle_hold()
     {
-        if (!middle_hold_armed) return;
-        middle_hold_armed = false;
-        if (!middle_pending)
+        if (!middle.hold_armed) return;
+        middle.hold_armed = false;
+        if (middle.phase != middle_phase_t::pending || !middle.partner)
         {
             cancel_hold_ring(false);
             return;
         }
 
-        if (!middle_hold_partner)
-        {
-            cancel_hold_ring(false);
-            return; // WK39 has no hold form when no window was focused before the press.
-        }
-
-        auto view = wf::toplevel_cast(middle_view.lock());
-        middle_pending = false;
-        if (!start_middle_press_hold(view, middle_origin, middle_hold_partner,
-            middle_hold_began, middle_device, hold_owner_t::touchpad, "touchpad middle hold"))
-        {
-            middle_consumed = true;
-            cancel_hold_ring(false);
-            return;
-        }
-
-        middle_dragging = true;
-        middle_consumed = false;
-    }
-
-    void start_mouse_middle_hold()
-    {
-        if (!mouse_middle_hold_armed) return;
-        mouse_middle_hold_armed = false;
-        if (!mouse_middle_pending)
-        {
-            cancel_hold_ring(false);
-            return;
-        }
-
-        if (!mouse_middle_hold_partner)
-        {
-            cancel_hold_ring(false);
-            return; // WK39 has no hold form when no window was focused before the press.
-        }
-
-        auto view = wf::toplevel_cast(mouse_middle_view.lock());
-        mouse_middle_pending = false;
-        if (!start_middle_press_hold(view, mouse_middle_origin, mouse_middle_hold_partner,
-            mouse_middle_hold_began, mouse_middle_device, hold_owner_t::pointer, "middle-button hold"))
-        {
-            mouse_middle_consumed = true;
-            cancel_hold_ring(false);
-            return;
-        }
-
-        mouse_middle_dragging = true;
-        mouse_middle_consumed = false;
-    }
-
-    void start_tablet_middle_hold()
-    {
-        if (!tablet_middle_hold_armed) return;
-        tablet_middle_hold_armed = false;
-        if (!tablet_middle_pending)
-        {
-            cancel_hold_ring(false);
-            return;
-        }
-
-        if (!tablet_middle_hold_partner)
-        {
-            cancel_hold_ring(false);
-            return; // WK39 has no hold form when no window was focused before the press.
-        }
-
-        auto view = wf::toplevel_cast(tablet_middle_view.lock());
-        tablet_middle_pending = false;
-        if (!start_middle_press_hold(view, tablet_middle_origin, tablet_middle_hold_partner,
-            tablet_middle_hold_began, tablet_middle_device, hold_owner_t::tablet, "tablet middle hold"))
-        {
-            tablet_middle_consumed = true;
-            cancel_hold_ring(false);
-            return;
-        }
-
-        tablet_middle_dragging = true;
-        tablet_middle_consumed = false;
+        const char *gesture = middle.owner.kind == hold_owner_t::tablet ? "tablet middle hold" :
+            middle.owner.kind == hold_owner_t::touchpad ? "touchpad middle hold" : "middle-button hold";
+        middle.phase = middle_phase_t::consumed;
+        if (start_middle_press_hold(wf::toplevel_cast(middle.view.lock()), middle.origin, middle.partner,
+            middle.began, middle.owner.device, middle.owner.kind, gesture))
+            middle.phase = middle_phase_t::dragging;
+        else cancel_hold_ring(false);
     }
 
     // Hold offers (WK39; 2026-10-05: a solo or pair from a hold is an audition). A pointer,
@@ -7683,8 +7331,7 @@ class scottland_plugin_t : public wf::plugin_interface_t,
     // the hold fired (2026-10-05). The hint-key hold is intentional and commits outright.
     struct hold_offer_actor_t
     {
-        uint64_t window = 0;        // the app window the result moves
-        uint64_t shown = 0;         // the view drawn for it: the window, or its widget card
+        std::weak_ptr<wf::view_interface_t> shown; // the app or card animated throughout the offer
         bool card = false;          // shown as its card, morphing into the app (a widget)
         double tx = 0, ty = 0, ts = 1;  // destination center (layout coordinates) and scale
         double app_w = 0, app_h = 0;    // the app's size, for a card's morph
@@ -7726,13 +7373,14 @@ class scottland_plugin_t : public wf::plugin_interface_t,
         if (!window || !output) return;
         auto origin = output->get_layout_geometry();
         hold_offer_actor_t a;
-        a.window = window_id;
+        auto shown = window;
         a.tx = x + origin.x; a.ty = y + origin.y; a.ts = scale;
         if (auto link = link_of_window(window))
         {
             auto card = wf::toplevel_cast(link->widget.lock());
             if (!card || !card->is_mapped() || !frame_of(card, false)) return;
-            a.shown = card->get_id(); a.card = true;
+            shown = card;
+            a.card = true;
             auto g = window->get_geometry(); a.app_w = g.width; a.app_h = g.height;
             // The app's look, as the drag morph shows it (WG22): a capture of its last frame.
             auto frame = frame_of(card, false);
@@ -7744,12 +7392,11 @@ class scottland_plugin_t : public wf::plugin_interface_t,
         } else
         {
             if (!window->is_mapped() || !frame_of(window, false)) return;
-            a.shown = window_id;
         }
         // Shown on another screen than its own: lift it so that screen draws it (the dragged
         // window is drawn that way already).
-        auto shown = wf::toplevel_cast(view_by_id(a.shown));
-        if (shown && shown->get_output() != output && shown != drag->view)
+        a.shown = shown->weak_from_this();
+        if (shown->get_output() != output && shown != drag->view)
         {
             o.lifts.push_back(std::make_unique<scottland::view_lift_t>(shown));
             // The held window stays in front of the one joining it, and the ring in front of both.
@@ -7766,7 +7413,7 @@ class scottland_plugin_t : public wf::plugin_interface_t,
         double p = hold_offer->progress;
         for (const auto& a : hold_offer->actors)
         {
-            auto view = wf::toplevel_cast(view_by_id(a.shown));
+            auto view = wf::toplevel_cast(a.shown.lock());
             auto frame = view ? frame_of(view, false) : nullptr;
             if (!frame || !view->get_output()) continue;
             auto g = view->get_geometry();
@@ -7790,17 +7437,24 @@ class scottland_plugin_t : public wf::plugin_interface_t,
         }
     }
 
+    void clear_offer_actor(const hold_offer_actor_t& actor)
+    {
+        auto view = wf::toplevel_cast(actor.shown.lock());
+        if (!view) return;
+        if (auto frame = actor.card ? frame_of(view, false) : nullptr)
+        {
+            frame->damage();
+            frame->morph = {};
+            frame->damage();
+        }
+        set_drag_layout_offset(view, 0, 0, 1);
+    }
+
     // Everything the offer drew, gone at once (offsets and card morphs).
     void clear_offer_presentation(hold_offer_t& o)
     {
         o.lifts.clear();  // back into their own screens' scenes
-        for (const auto& a : o.actors)
-        {
-            auto view = wf::toplevel_cast(view_by_id(a.shown));
-            if (!view) continue;
-            if (auto frame = a.card ? frame_of(view, false) : nullptr) { frame->damage(); frame->morph = {}; frame->damage(); }
-            set_drag_layout_offset(view, 0, 0, 1);
-        }
+        for (const auto& actor : o.actors) clear_offer_actor(actor);
     }
 
     void hold_offer_ease(double to)
@@ -7919,11 +7573,7 @@ class scottland_plugin_t : public wf::plugin_interface_t,
         for (auto it = actors.begin(); it != actors.end();)
         {
             if (!it->card) { ++it; continue; }
-            if (auto view = wf::toplevel_cast(view_by_id(it->shown)))
-            {
-                if (auto frame = frame_of(view, false)) { frame->damage(); frame->morph = {}; frame->damage(); }
-                set_drag_layout_offset(view, 0, 0, 1);
-            }
+            clear_offer_actor(*it);
             it = actors.erase(it);
         }
         hold_offer_ease(0);
@@ -7966,7 +7616,7 @@ class scottland_plugin_t : public wf::plugin_interface_t,
         // Card morphs end now: the restored app takes their place at the same spot and size.
         for (const auto& a : offer.actors)
             if (a.card)
-                if (auto view = wf::toplevel_cast(view_by_id(a.shown)))
+                if (auto view = wf::toplevel_cast(a.shown.lock()))
                     if (auto frame = frame_of(view, false)) { frame->damage(); frame->morph = {}; frame->damage(); }
         restore_without_grow = true;
         if (!offer.solo)
@@ -8873,35 +8523,10 @@ class scottland_plugin_t : public wf::plugin_interface_t,
     {
         if (ev->mode == wf::input_event_processing_mode_t::IGNORE) return;
         if ((ev->event->keycode == KEY_ESC) && (ev->event->state == WL_KEYBOARD_KEY_STATE_PRESSED) &&
-            middle_pending && middle_hold_armed)
+            middle.phase == middle_phase_t::pending && middle.hold_armed)
         {
-            middle_hold_armed = false;
-            middle_hold_timer.disconnect();
-            cancel_hold_ring(false);
-            middle_pending = false;
-            middle_consumed = true; // swallow the owning release; do not replay a cancelled hold
-            ev->mode = wf::input_event_processing_mode_t::IGNORE;
-            return;
-        }
-        if ((ev->event->keycode == KEY_ESC) && (ev->event->state == WL_KEYBOARD_KEY_STATE_PRESSED) &&
-            mouse_middle_pending && mouse_middle_hold_armed)
-        {
-            mouse_middle_hold_armed = false;
-            mouse_middle_hold_timer.disconnect();
-            cancel_hold_ring(false);
-            mouse_middle_pending = false;
-            mouse_middle_consumed = true; // swallow the owning release; do not replay a cancelled hold
-            ev->mode = wf::input_event_processing_mode_t::IGNORE;
-            return;
-        }
-        if ((ev->event->keycode == KEY_ESC) && (ev->event->state == WL_KEYBOARD_KEY_STATE_PRESSED) &&
-            tablet_middle_pending && tablet_middle_hold_armed)
-        {
-            tablet_middle_hold_armed = false;
-            tablet_middle_hold_timer.disconnect();
-            cancel_hold_ring(false);
-            tablet_middle_pending = false;
-            tablet_middle_consumed = true; // retain the capture until the owning tablet release
+            disarm_middle_hold();
+            middle.phase = middle_phase_t::consumed; // retain a tablet capture through its release
             ev->mode = wf::input_event_processing_mode_t::IGNORE;
             return;
         }
@@ -8919,7 +8544,7 @@ class scottland_plugin_t : public wf::plugin_interface_t,
         {
             model.drag.cancelled = true;
             ev->mode = wf::input_event_processing_mode_t::IGNORE;  // the app under it doesn't get it
-            drag->handle_input_released(true, !tablet_middle_dragging);
+            drag->handle_input_released(true, !middle.is(hold_owner_t::tablet, middle_phase_t::dragging));
         }
     };
 
@@ -10408,12 +10033,9 @@ class scottland_plugin_t : public wf::plugin_interface_t,
 
     void fini() override
     {
-        if (middle_hold_armed || mouse_middle_hold_armed || tablet_middle_hold_armed) cancel_hold_ring(false);
-        middle_hold_armed = false;
-        mouse_middle_hold_armed = tablet_middle_hold_armed = false;
+        if (middle.hold_armed) cancel_hold_ring(false);
+        middle.hold_armed = false;
         middle_hold_timer.disconnect();
-        mouse_middle_hold_timer.disconnect();
-        tablet_middle_hold_timer.disconnect();
         fini_spread();  // first: the drop that releasing the drag causes must not accept an offer
         drag->handle_input_released();
         wf::get_core().bindings->rem_binding(&on_move);
