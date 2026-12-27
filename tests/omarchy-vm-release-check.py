@@ -110,7 +110,9 @@ class Guest:
         self.process = None
 
     def ssh(self, command, **kw):
-        return run(["ssh", "-i", str(self.state / "key"), "-p", str(self.port),
+        # -F /dev/null skips the host's system ssh_config, which a user
+        # namespace (bwrap --unshare-user) shows with an owner ssh rejects.
+        return run(["ssh", "-F", "/dev/null", "-i", str(self.state / "key"), "-p", str(self.port),
                     "-oBatchMode=yes", "-oStrictHostKeyChecking=no",
                     "-oUserKnownHostsFile=/dev/null", "-oLogLevel=ERROR",
                     "-oConnectTimeout=2", "omarchy@127.0.0.1", command], **kw)
