@@ -2,6 +2,9 @@
 """Contract failures must not become a passing release result."""
 import importlib.util
 import json
+import os
+import subprocess
+import sys
 from pathlib import Path
 import struct
 import tempfile
@@ -66,6 +69,98 @@ class ContractTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'not visibly rendered.*pattern absent'):
             guest.wait_for_rendered_capture(capture, .5, clock=lambda: now[0], pause=pause)
         self.assertEqual(capture.call_count, 2)
+
+    def test_failed_boot_entry_preserves_each_routes_console_and_last_ssh_error(self):
+        # Exercise the command entry, real Guest lifecycle and report writer.
+        # Only external VM tools are fixtures; no guest image is booted here.
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            candidate, fixtures, image, tools = [root / n for n in ('candidate', 'fixtures', 'image', 'bin')]
+            for directory in (candidate, fixtures, image, tools):
+                directory.mkdir()
+            source = candidate / 'source'
+            installer = source / 'omarchy/install/stock-4.5.sh'
+            installer.parent.mkdir(parents=True)
+            installer.write_text('fixture installer\n')
+            subprocess.run(['git', 'init', '-q', str(source)], check=True)
+            subprocess.run(['git', '-C', str(source), 'add', '.'], check=True)
+            subprocess.run(['git', '-C', str(source), '-c', 'user.name=Test', '-c',
+                            'user.email=test@example.invalid', 'commit', '-qm', 'Fixture'], check=True)
+            revision = subprocess.check_output(['git', '-C', str(source), 'rev-parse', 'HEAD'], text=True).strip()
+            names = ['repo.db', 'repo.db.sig', 'core.pkg', 'core.pkg.sig', 'adapter.pkg', 'adapter.pkg.sig']
+            for name in names:
+                (candidate / name).write_text(name)
+            url = 'https://example.invalid/install.sh'
+            files = {n: vm.digest(candidate / n) for n in names}
+            files['source/omarchy/install/stock-4.5.sh'] = vm.digest(installer)
+            (candidate / 'manifest.json').write_text(json.dumps(dict(
+                files=files, packages=['core.pkg', 'adapter.pkg'],
+                urls={url: 'source/omarchy/install/stock-4.5.sh'}, script_url=url,
+                database='repo.db', core_package='core.pkg', adapter_package='adapter.pkg')))
+            (fixtures / 'baseline').write_text('fixture baseline')
+            (fixtures / 'manifest.json').write_text(json.dumps(dict(
+                files={'baseline': vm.digest(fixtures / 'baseline')}, packages=[], urls={})))
+            for name in ('base.qcow2', 'vmlinuz', 'initrd', 'cmdline'):
+                (image / name).write_text('fixture ' + name)
+            (image / 'SHA256SUMS').write_text(''.join(
+                vm.digest(image / n) + '  ' + n + '\n' for n in ('base.qcow2', 'vmlinuz', 'initrd', 'cmdline')))
+            driver = tools / 'driver'
+            driver.write_text("""#!/usr/bin/env python3
+import json, pathlib, sys, time
+name = pathlib.Path(sys.argv[0]).name
+args = sys.argv[1:]
+if name == 'ssh-keygen':
+    pathlib.Path(args[args.index('-f') + 1] + '.pub').write_text('fixture public key')
+elif name == 'qemu-img':
+    pathlib.Path(args[-1]).touch()
+elif name == 'qemu-system-x86_64':
+    serial = pathlib.Path(args[args.index('-serial') + 1].removeprefix('file:'))
+    cmdline = args[args.index('-append') + 1]
+    assert 'console=tty0' in cmdline and 'console=ttyS0,115200' in cmdline
+    serial.write_text('console boot evidence: ' + serial.parent.name + '\\n')
+    (serial.parent / 'qemu-args.json').write_text(json.dumps(args))
+    print('fixture QEMU stopped before SSH', flush=True)
+elif name == 'ssh':
+    assert args[:2] == ['-F', '/dev/null'], 'guest SSH must skip host configuration'
+    state = pathlib.Path(args[args.index('-i') + 1]).parent
+    for _ in range(500):
+        if (state / 'qemu-args.json').exists():
+            break
+        time.sleep(.01)
+    print('earlier SSH diagnostic', file=sys.stderr)
+    print('final SSH error: connection refused', file=sys.stderr)
+    sys.exit(255)
+""")
+            driver.chmod(0o755)
+            for name in ('ssh-keygen', 'qemu-img', 'qemu-system-x86_64', 'ssh'):
+                (tools / name).symlink_to(driver)
+            out = root / 'result'
+            # The tiny fixture image is deliberately not the production image.
+            # Run main() unchanged after binding its expected image identity.
+            entry = ('import importlib.util,sys; '
+                     's=importlib.util.spec_from_file_location("release",sys.argv.pop(1)); '
+                     'm=importlib.util.module_from_spec(s); s.loader.exec_module(m); '
+                     'm.BASE_SHA=sys.argv.pop(1); sys.exit(m.main())')
+            result = subprocess.run([sys.executable, '-c', entry, str(Path(vm.__file__)),
+                vm.digest(image / 'base.qcow2'), '--candidate-dir', str(candidate),
+                '--fixtures-dir', str(fixtures), '--image-dir', str(image),
+                '--source-sha', revision, '--output-dir', str(out)],
+                env={**os.environ, 'PATH': str(tools) + os.pathsep + os.environ['PATH'],
+                     'TMPDIR': str(root)}, capture_output=True, text=True, timeout=30)
+            self.assertEqual(result.returncode, 1, result.stderr)
+            report = json.loads((out / 'result.json').read_text())
+            self.assertEqual(report['status'], 'fail')
+            self.assertNotIn('error', report, report)
+            self.assertTrue(report['base_unchanged'])
+            self.assertEqual([r['route'] for r in report['routes']], list(vm.ROUTES))
+            for row in report['routes']:
+                route = row['route']
+                self.assertEqual(row['status'], 'fail')
+                self.assertEqual(row['error'], 'guest did not reach SSH: final SSH error: connection refused')
+                self.assertEqual((out / (route + '-serial.log')).read_text(),
+                                 'console boot evidence: ' + route + '\n')
+                self.assertIn('QEMU stopped before SSH', (out / (route + '-qemu.log')).read_text())
+            self.assertFalse(list(root.glob('scottland-release-*')))
 
     def test_stock_readme_links_bind_exact_checkout_bytes(self):
         revision = 'a' * 40
