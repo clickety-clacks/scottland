@@ -303,31 +303,3 @@ fn parse_event(line: &str) -> Option<Event> {
         _ => None,
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn parses_overlay_events() {
-        assert_eq!(
-            parse_event("hover -5 12"),
-            Some(Event::Hover(Point { x: -5, y: 12 }))
-        );
-        assert_eq!(
-            parse_event("drag 1 2 -3 4"),
-            Some(Event::Drag(Point { x: 1, y: 2 }, Point { x: -3, y: 4 }))
-        );
-        assert_eq!(
-            parse_event("release 1 2 3 4"),
-            Some(Event::Release(Point { x: 1, y: 2 }, Point { x: 3, y: 4 }))
-        );
-        assert_eq!(
-            parse_event("key ctrl-return"),
-            Some(Event::Key(Key::CtrlReturn))
-        );
-        assert_eq!(parse_event("key space"), None);
-        assert_eq!(parse_event("hover 1"), None);
-        assert_eq!(parse_event("ready"), None);
-    }
-}

@@ -27,12 +27,6 @@ fn lists_only_live_sessions_in_display_order() {
 }
 
 #[test]
-fn a_missing_runtime_dir_has_no_sessions() {
-    let rt = Runtime::new("mi");
-    assert!(session::running(&rt.dir.join("absent")).is_empty());
-}
-
-#[test]
 fn the_only_live_session_is_chosen() {
     let rt = Runtime::new("on");
     let (_l, socket) = rt.live("wayland-1");

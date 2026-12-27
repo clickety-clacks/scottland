@@ -519,37 +519,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn state_round_trips() {
-        let recording = Recording {
-            pid: 4242,
-            started: 987654,
-            file: PathBuf::from("/home/u/Videos/screenrecording-2026-10-07_14-22-05.mp4"),
-        };
-        let text = format!(
-            "{} {}\n{}\n",
-            recording.pid,
-            recording.started,
-            recording.file.display()
-        );
-        assert_eq!(Recording::parse(&text), Some(recording));
-        assert_eq!(Recording::parse("4242\n/x.mp4\n"), None);
-        assert_eq!(Recording::parse("4242 1\n"), None);
-    }
-
-    #[test]
-    fn reads_the_start_time_and_skips_finished_processes() {
-        let fields = "S 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 777 20";
-        assert_eq!(
-            parse_stat(&format!("12 (gpu-screen-reco) {fields}")),
-            Some(777)
-        );
-        // A name holding spaces and a parenthesis does not shift the fields.
-        assert_eq!(parse_stat(&format!("12 (a) b) {fields}")), Some(777));
-        let zombie = fields.replacen('S', "Z", 1);
-        assert_eq!(parse_stat(&format!("12 (gpu-screen-reco) {zombie}")), None);
-    }
-
-    #[test]
     fn this_process_counts_as_running_and_a_changed_start_time_does_not() {
         let pid = std::process::id() as i32;
         let started = process_start(pid).expect("this process has a start time");

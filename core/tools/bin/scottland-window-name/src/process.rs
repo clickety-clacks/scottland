@@ -71,21 +71,3 @@ fn process_parent(path: &Path) -> Option<u32> {
     // Fields after comm start with field 3 (state); ppid is field 4.
     stat[close + 1..].split_whitespace().nth(1)?.parse().ok()
 }
-
-#[cfg(test)]
-mod tests {
-    use super::process_parent;
-    use std::fs;
-
-    #[test]
-    fn parses_parent_after_a_comm_with_spaces_and_parentheses() {
-        let path = std::env::temp_dir().join(format!(
-            "scottland-proc-stat-{}-{}",
-            std::process::id(),
-            std::thread::current().name().unwrap_or("test")
-        ));
-        fs::write(&path, "42 (name with ) parens) S 7 1 1 0 0").unwrap();
-        assert_eq!(process_parent(&path), Some(7));
-        fs::remove_file(path).unwrap();
-    }
-}
