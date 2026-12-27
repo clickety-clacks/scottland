@@ -110,7 +110,9 @@ class Guest:
         self.process = None
 
     def ssh(self, command, **kw):
-        return run(["ssh", "-i", str(self.state / "key"), "-p", str(self.port),
+        # -F /dev/null skips the host's system ssh_config, which a user
+        # namespace (bwrap --unshare-user) shows with an owner ssh rejects.
+        return run(["ssh", "-F", "/dev/null", "-i", str(self.state / "key"), "-p", str(self.port),
                     "-oBatchMode=yes", "-oStrictHostKeyChecking=no",
                     "-oUserKnownHostsFile=/dev/null", "-oLogLevel=ERROR",
                     "-oConnectTimeout=2", "omarchy@127.0.0.1", command], **kw)
@@ -131,19 +133,24 @@ class Guest:
             "qemu-system-x86_64", "-enable-kvm", "-cpu", "host", "-machine", "q35",
             "-smp", "4", "-m", "4G", "-uuid", str(uuid.uuid4()),
             "-kernel", str(self.image / "vmlinuz"), "-initrd", str(self.image / "initrd"),
-            "-append", (self.image / "cmdline").read_text().strip(),
+            # Mirror the boot console to a file so a guest that never reaches
+            # SSH still leaves evidence of how far it booted.
+            "-append", (self.image / "cmdline").read_text().strip() + " console=tty0 console=ttyS0,115200",
+            "-serial", f"file:{self.state}/serial.log",
             "-drive", f"file={self.state}/overlay.qcow2,format=qcow2,if=virtio",
             "-smbios", f"type=11,value=io.systemd.credential.binary:tmpfiles.extra={credential}",
             "-device", "virtio-vga", "-device", "virtio-rng-pci", "-display", "none",
             "-netdev", f"user,id=n0,restrict=on,hostfwd=tcp:127.0.0.1:{self.port}-:22",
             "-device", "virtio-net-pci,netdev=n0"], stdout=self.log, stderr=subprocess.STDOUT)
         deadline = time.monotonic() + 180
+        last = b""
         try:
             while time.monotonic() < deadline:
                 try:
-                    self.ssh("true", stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    self.ssh("true", stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
                     return self
-                except subprocess.CalledProcessError:
+                except subprocess.CalledProcessError as error:
+                    last = error.stderr or b""
                     if self.process.poll() is not None:
                         break
                     time.sleep(.5)
@@ -151,7 +158,8 @@ class Guest:
             self.__exit__(None, None, None)
             raise
         self.__exit__(None, None, None)
-        raise RuntimeError("guest did not reach SSH")
+        detail = last.decode(errors="replace").strip().splitlines()[-1:] or ["no ssh output"]
+        raise RuntimeError("guest did not reach SSH: " + detail[0])
 
     def __exit__(self, *_):
         if self.process and self.process.poll() is None:
@@ -280,7 +288,9 @@ def execute(args):
                 except Exception as error:
                     row.update(status="fail", error=str(error))
                 finally:
-                    shutil.copyfile(state / "qemu.log", out / f"{route}-qemu.log") if (state / "qemu.log").exists() else None
+                    for name in ("qemu", "serial"):
+                        if (state / f"{name}.log").exists():
+                            shutil.copyfile(state / f"{name}.log", out / f"{route}-{name}.log")
                     row["log_sha256"] = digest(out / f"{route}.log") if (out / f"{route}.log").exists() else None
         report["base_unchanged"] = digest(image / "base.qcow2") == BASE_SHA
         report["status"] = overall(report["routes"]) if report["base_unchanged"] else "fail"
