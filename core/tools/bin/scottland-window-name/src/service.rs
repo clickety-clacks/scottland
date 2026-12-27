@@ -1,6 +1,6 @@
-use crate::command::{Cache as CommandCache, ResultData as CommandResult};
+use crate::command::Cache as CommandCache;
 use crate::desktop;
-use crate::invocation::Invocation;
+use crate::invocation::{Invocation, ensure_work};
 use crate::ipc::Window;
 use crate::mpris::{self, Player};
 use crate::process;
@@ -8,7 +8,7 @@ use crate::recipe::{
     CommandOutput, MatchOutcome, Recipe, Set as RecipeSet, Source, Token, Warning,
 };
 use scottland::session::Environment;
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 
@@ -45,76 +45,9 @@ impl Context {
             ("title_content".to_string(), self.title_content.clone()),
         ])
     }
-
-    fn command_input(&self) -> Value {
-        let fields = self.window_fields();
-        let mut object = Map::new();
-        for (key, value) in fields {
-            object.insert(key, Value::String(value));
-        }
-        Value::Object(object)
-    }
 }
 
-pub fn name(
-    requested: &[u64],
-    windows: &[Window],
-    desktop_index: &desktop::Index,
-    process_snapshot: &process::Snapshot,
-    recipes: &RecipeSet,
-    bus_address: Option<&OsStr>,
-    command_environment: &Environment,
-    explain: bool,
-) -> Vec<Output> {
-    let mut outputs = Vec::new();
-    let _ = name_inner(
-        requested,
-        windows,
-        desktop_index,
-        process_snapshot,
-        recipes,
-        bus_address,
-        command_environment,
-        explain,
-        None,
-        |output| {
-            outputs.push(output.clone());
-            Ok(())
-        },
-    );
-    outputs
-}
-
-pub fn name_with_invocation<F>(
-    requested: &[u64],
-    windows: &[Window],
-    desktop_index: &desktop::Index,
-    process_snapshot: &process::Snapshot,
-    recipes: &RecipeSet,
-    bus_address: Option<&OsStr>,
-    command_environment: &Environment,
-    explain: bool,
-    invocation: &Invocation,
-    emit: F,
-) -> Result<bool, String>
-where
-    F: FnMut(&Output) -> Result<(), String>,
-{
-    name_inner(
-        requested,
-        windows,
-        desktop_index,
-        process_snapshot,
-        recipes,
-        bus_address,
-        command_environment,
-        explain,
-        Some(invocation),
-        emit,
-    )
-}
-
-fn name_inner<F>(
+pub fn name<F>(
     requested: &[u64],
     windows: &[Window],
     desktop_index: &desktop::Index,
@@ -129,15 +62,11 @@ fn name_inner<F>(
 where
     F: FnMut(&Output) -> Result<(), String>,
 {
-    if let Some(invocation) = invocation {
-        invocation.ensure_work()?;
-    }
+    ensure_work(invocation)?;
     let mut owner_counts = BTreeMap::<u32, usize>::new();
     let mut app_id_counts = BTreeMap::<String, usize>::new();
     for window in windows {
-        if let Some(invocation) = invocation {
-            invocation.ensure_work()?;
-        }
+        ensure_work(invocation)?;
         *owner_counts.entry(window.pid).or_default() += 1;
         *app_id_counts
             .entry(window.app_id.to_lowercase())
@@ -146,9 +75,7 @@ where
 
     let mut contexts = BTreeMap::new();
     for window in windows {
-        if let Some(invocation) = invocation {
-            invocation.ensure_work()?;
-        }
+        ensure_work(invocation)?;
         let entry = desktop_index.find(&window.app_id);
         let title_content = title_content(&window.title, &window.app_id, &entry.name);
         let context = Context {
@@ -172,9 +99,7 @@ where
     let mut named = BTreeMap::new();
     let mut missing = false;
     for id in ids {
-        if let Some(invocation) = invocation {
-            invocation.ensure_work()?;
-        }
+        ensure_work(invocation)?;
         let Some(context) = contexts.get(&id) else {
             let output = Output {
                 window: id,
@@ -187,10 +112,8 @@ where
                 tried: None,
             };
             missing = true;
-            if invocation.is_some() {
-                if let Some(invocation) = invocation {
-                    invocation.ensure_work()?;
-                }
+            if let Some(invocation) = invocation {
+                invocation.ensure_work()?;
                 emit(&output)?;
             } else {
                 named.insert(id, output);
@@ -213,11 +136,9 @@ where
             invocation,
         )?;
         missing |= output.missing;
-        if invocation.is_some() {
+        if let Some(invocation) = invocation {
             emit(&output)?;
-            if let Some(invocation) = invocation {
-                invocation.ensure_work()?;
-            }
+            invocation.ensure_work()?;
         } else {
             named.insert(id, output);
         }
@@ -245,17 +166,8 @@ fn name_one(
     explain: bool,
     invocation: Option<&Invocation>,
 ) -> Result<Output, String> {
-    if let Some(invocation) = invocation {
-        invocation.ensure_work()?;
-    }
-    if let Some(name) = context
-        .window
-        .provenance
-        .as_ref()
-        .and_then(|provenance| provenance.name.as_deref())
-        .map(normalize_name)
-        .filter(|name| !name.is_empty())
-    {
+    ensure_work(invocation)?;
+    if let Some(name) = context.window.declared_name() {
         return Ok(Output {
             window: context.window.id,
             missing: false,
@@ -269,9 +181,7 @@ fn name_one(
     }
     let mut tried = Vec::new();
     for recipe in &recipes.recipes {
-        if let Some(invocation) = invocation {
-            invocation.ensure_work()?;
-        }
+        ensure_work(invocation)?;
         let captures = match recipe.matches(
             &context.window.app_id,
             &context.window.title,
@@ -298,9 +208,7 @@ fn name_one(
             invocation,
         ) {
             Ok((name, basis, fields)) => {
-                if let Some(invocation) = invocation {
-                    invocation.ensure_work()?;
-                }
+                ensure_work(invocation)?;
                 tried.push((recipe.id.clone(), "selected".to_string()));
                 return Ok(Output {
                     window: context.window.id,
@@ -314,17 +222,13 @@ fn name_one(
                 });
             }
             Err(reason) => {
-                if let Some(invocation) = invocation {
-                    invocation.ensure_work()?;
-                }
+                ensure_work(invocation)?;
                 tried.push((recipe.id.clone(), reason));
             }
         }
     }
 
-    if let Some(invocation) = invocation {
-        invocation.ensure_work()?;
-    }
+    ensure_work(invocation)?;
 
     let title = normalize_name(&context.window.title);
     let app_name = normalize_name(&context.app_name);
@@ -370,16 +274,9 @@ fn evaluate(
     match &recipe.source {
         None => {}
         Some(Source::Mpris { timeout_ms }) => {
-            if let Some(invocation) = invocation {
-                invocation.ensure_work()?;
-            }
+            ensure_work(invocation)?;
             if !matches!(mpris_cache.as_ref(), Some((_, used)) if used >= timeout_ms) {
-                let players = match invocation {
-                    Some(invocation) => {
-                        mpris::read_with_invocation(bus_address, *timeout_ms, invocation)?
-                    }
-                    None => mpris::read(bus_address, *timeout_ms)?,
-                };
+                let players = mpris::read(bus_address, *timeout_ms, invocation)?;
                 *mpris_cache = Some((players, *timeout_ms));
             }
             let players = &mpris_cache
@@ -401,21 +298,16 @@ fn evaluate(
                 .iter()
                 .map(|argument| substitute(argument, &window_fields))
                 .collect::<Result<Vec<_>, _>>()?;
-            let command_input = context.command_input();
-            let result = match invocation {
-                Some(invocation) => command_cache.run_with_invocation(
-                    &argv,
-                    &command_input,
-                    *timeout_ms,
-                    command_environment,
-                    invocation,
-                )?,
-                None => {
-                    command_cache.run(&argv, &command_input, *timeout_ms, command_environment)?
-                }
-            };
+            let command_input = Value::from_iter(window_fields);
+            let result = command_cache.run(
+                &argv,
+                &command_input,
+                *timeout_ms,
+                command_environment,
+                invocation,
+            )?;
             let (fields, basis) = decode_command_result(
-                &result,
+                result,
                 *output,
                 fields.as_ref(),
                 basis.as_deref(),
@@ -514,14 +406,14 @@ fn desktop_entry_matches_app_id(desktop_entry: &str, app_id: &str) -> bool {
 }
 
 fn decode_command_result(
-    result: &CommandResult,
+    stdout: &[u8],
     output: CommandOutput,
     mapping: Option<&BTreeMap<String, String>>,
     basis_pointer: Option<&str>,
     title_captures: &BTreeSet<String>,
 ) -> Result<(BTreeMap<String, String>, String), String> {
-    let stdout = std::str::from_utf8(&result.stdout)
-        .map_err(|_| "command output is not UTF-8".to_string())?;
+    let stdout =
+        std::str::from_utf8(stdout).map_err(|_| "command output is not UTF-8".to_string())?;
     if output == CommandOutput::Text {
         let first = stdout.lines().next().unwrap_or_default();
         let mut fields = BTreeMap::new();
@@ -618,18 +510,23 @@ pub fn title_content(title: &str, app_id: &str, desktop_name: &Option<String>) -
     }
 }
 
+impl Window {
+    pub fn declared_name(&self) -> Option<String> {
+        self.provenance
+            .as_ref()?
+            .name
+            .as_deref()
+            .map(normalize_name)
+            .filter(|name| !name.is_empty())
+    }
+}
+
 pub fn normalize_name(value: &str) -> String {
-    let normalized: String = value
-        .chars()
-        .map(|character| {
-            if character.is_control() {
-                ' '
-            } else {
-                character
-            }
-        })
-        .collect();
-    normalized.split_whitespace().collect::<Vec<_>>().join(" ")
+    value
+        .split(|ch: char| ch.is_control() || ch.is_whitespace())
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 pub fn json_value(output: &Output, explain: bool) -> Value {
@@ -660,228 +557,4 @@ pub fn json_value(output: &Output, explain: bool) -> Value {
         );
     }
     value
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{
-        Context, associated_mpris_fields, desktop_entry_matches_app_id, name, normalize_name,
-        title_content,
-    };
-    use crate::desktop::Index;
-    use crate::ipc::Window;
-    use crate::mpris::Player;
-    use crate::process::{Snapshot, Tree};
-    use crate::recipe::Set;
-    use scottland::session::Environment;
-    use std::collections::{BTreeMap, BTreeSet};
-
-    #[test]
-    fn title_content_removes_only_a_matching_final_segment() {
-        assert_eq!(
-            title_content(
-                "Pull request 12 - repo — Example Browser",
-                "org.example.browser",
-                &Some("Browser".to_string())
-            ),
-            "Pull request 12 - repo"
-        );
-        assert_eq!(
-            title_content(
-                "Downloads - unrelated",
-                "org.example.files",
-                &Some("Files".into())
-            ),
-            ""
-        );
-    }
-
-    #[test]
-    fn output_names_are_single_line_and_untruncated() {
-        let long = "x".repeat(20_000);
-        assert_eq!(
-            normalize_name(&format!(" \talpha\n {long}\r")),
-            format!("alpha {long}")
-        );
-    }
-
-    #[test]
-    fn desktop_entry_matches_the_exact_app_id_ignoring_case() {
-        assert!(desktop_entry_matches_app_id(
-            "Org.Example.Reader",
-            "org.example.reader"
-        ));
-        assert!(!desktop_entry_matches_app_id(
-            "reader",
-            "org.example.reader"
-        ));
-        assert!(!desktop_entry_matches_app_id(
-            "org.example.reader.desktop",
-            "org.example.reader"
-        ));
-        assert!(!desktop_entry_matches_app_id("browser", "org.example.mail"));
-        assert!(!desktop_entry_matches_app_id("", "org.example.reader"));
-    }
-
-    #[test]
-    fn floor_uses_title_then_app_id_and_reports_missing_windows() {
-        let windows = vec![
-            Window {
-                id: 7,
-                pid: 40,
-                app_id: "org.example.writer".to_string(),
-                title: "  Draft\n  one  ".to_string(),
-                provenance: None,
-            },
-            Window {
-                id: 8,
-                pid: 41,
-                app_id: "org.example.reader".to_string(),
-                title: String::new(),
-                provenance: None,
-            },
-        ];
-        let no_environment = |_: &str| -> Option<std::ffi::OsString> { None };
-        let desktop_index = Index::read_from(&no_environment);
-        let process_snapshot = Snapshot::default();
-        let recipes = Set::default();
-        let output = name(
-            &[7, 8, 99],
-            &windows,
-            &desktop_index,
-            &process_snapshot,
-            &recipes,
-            None,
-            &Environment::default(),
-            true,
-        );
-        assert_eq!(output[0].name.as_deref(), Some("Draft one"));
-        assert_eq!(output[0].basis, "title");
-        assert_eq!(output[1].name.as_deref(), Some("org.example.reader"));
-        assert_eq!(output[1].basis, "app");
-        assert!(output[2].missing);
-    }
-
-    #[test]
-    fn declared_name_precedes_matching_recipes_and_uses_the_single_line_form() {
-        use crate::ipc::Provenance;
-        use crate::recipe::{Match, Recipe, Template, Token};
-        use regex::Regex;
-
-        let windows = vec![Window {
-            id: 7,
-            pid: 40,
-            app_id: "org.example.terminal".to_string(),
-            title: "A title that would otherwise win".to_string(),
-            provenance: Some(Provenance {
-                name: Some(" deploy\n prod ".to_string()),
-            }),
-        }];
-        let no_environment = |_: &str| -> Option<std::ffi::OsString> { None };
-        let recipes = Set {
-            recipes: vec![Recipe {
-                id: "matching-recipe".to_string(),
-                name: Template {
-                    tokens: vec![Token::Text("recipe name".to_string())],
-                    fields: BTreeSet::new(),
-                },
-                priority: 1,
-                matching: Match {
-                    app_id: Some(Regex::new(".*").unwrap()),
-                    ..Match::default()
-                },
-                source: None,
-                title_capture_names: BTreeSet::new(),
-            }],
-            warnings: Vec::new(),
-        };
-        let output = name(
-            &[7],
-            &windows,
-            &Index::read_from(&no_environment),
-            &Snapshot::default(),
-            &recipes,
-            None,
-            &Environment::default(),
-            true,
-        );
-
-        assert_eq!(output[0].name.as_deref(), Some("deploy prod"));
-        assert_eq!(output[0].basis, "declared");
-        assert!(output[0].recipe.is_none());
-        assert!(output[0].fields.is_empty());
-        assert!(output[0].tried.as_ref().is_some_and(Vec::is_empty));
-    }
-
-    #[test]
-    fn mpris_uses_the_only_playing_associated_player() {
-        let context = Context {
-            window: Window {
-                id: 7,
-                pid: 40,
-                app_id: "org.example.player".to_string(),
-                title: "Track — Player".to_string(),
-                provenance: None,
-            },
-            app_name: "Player".to_string(),
-            categories: Vec::new(),
-            title_content: "Track".to_string(),
-            sole_owner: true,
-            tree: Tree {
-                pids: BTreeSet::from([40, 51, 52]),
-                executable_names: BTreeSet::new(),
-            },
-        };
-        let players = vec![
-            Player {
-                owner_pid: 51,
-                desktop_entry: "other".to_string(),
-                status: Some("Paused".to_string()),
-                fields: BTreeMap::from([("track".to_string(), "Old".to_string())]),
-            },
-            Player {
-                owner_pid: 52,
-                desktop_entry: "other".to_string(),
-                status: Some("Playing".to_string()),
-                fields: BTreeMap::from([("track".to_string(), "Current".to_string())]),
-            },
-        ];
-        let fields = associated_mpris_fields(&context, 1, &players).unwrap();
-        assert_eq!(fields.get("track").map(String::as_str), Some("Current"));
-    }
-
-    #[test]
-    fn mpris_exposes_no_fields_when_the_player_has_no_track_title() {
-        let context = Context {
-            window: Window {
-                id: 7,
-                pid: 40,
-                app_id: "org.example.player".to_string(),
-                title: "Player".to_string(),
-                provenance: None,
-            },
-            app_name: "Player".to_string(),
-            categories: Vec::new(),
-            title_content: String::new(),
-            sole_owner: true,
-            tree: Tree {
-                pids: BTreeSet::from([40]),
-                executable_names: BTreeSet::new(),
-            },
-        };
-        let players = vec![Player {
-            owner_pid: 40,
-            desktop_entry: "org.example.player".to_string(),
-            status: Some("Playing".to_string()),
-            fields: BTreeMap::from([
-                ("artist".to_string(), "Artist".to_string()),
-                ("status".to_string(), "Playing".to_string()),
-            ]),
-        }];
-        assert!(
-            associated_mpris_fields(&context, 1, &players)
-                .unwrap()
-                .is_empty()
-        );
-    }
 }

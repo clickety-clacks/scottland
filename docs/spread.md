@@ -182,7 +182,7 @@ reloaded).
 
 ### Tests
 
-`tests/spread-unit.sh` (fixtures, fuzz, determinism, slices, starved budgets, cancellation, timing),
+`tests/spread-unit.sh` (placement fixtures, sliced solves, and cancellation, with optional timing via `--bench`),
 `tests/spread-test.sh` (26 real-input checks plus the load measurement),
 `tests/spread-reload-test.sh` (reload rehearsal with a solve in flight),
 `tests/drag-pause-test.sh` (SP7: a pause during a drag does nothing, judged from pixels, also with

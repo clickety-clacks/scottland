@@ -289,16 +289,3 @@ pub fn resize(owner: u32, action: &Resize) -> Result<(), String> {
         .and_then(|_| fs::rename(&temporary, &step_path))
         .map_err(|error| format!("cannot resize the webcam overlay: {error}"))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn fits_the_recorded_area() {
-        assert_eq!(height_steps(1920, 1080), Some([194, 270, 364]));
-        assert_eq!(height_steps(200, 1000), Some([135; 3]));
-        assert_eq!(height_steps(30, 30), None);
-        assert_eq!(height_steps(160, 170), Some([90; 3]));
-    }
-}

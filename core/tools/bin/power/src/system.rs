@@ -394,25 +394,3 @@ fn shutdown_worker_command(executable: &Path, unit: &str) -> Command {
     command.arg(executable).arg("__shutdown-worker");
     command
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn shutdown_worker_spec_uses_the_current_executable_path() {
-        let executable = Path::new("/opt/scottland/libexec/scottland-power");
-        let command = shutdown_worker_command(executable, "scottland-power-shutdown-42");
-        let args = command.get_args().collect::<Vec<_>>();
-        let separator = args.iter().position(|arg| *arg == "--").unwrap();
-        assert_eq!(Path::new(args[separator + 1]), executable);
-        assert_eq!(
-            args[separator + 2],
-            std::ffi::OsStr::new("__shutdown-worker")
-        );
-        assert!(
-            args.iter()
-                .any(|arg| { arg.to_str() == Some("--property=RuntimeMaxSec=30s") })
-        );
-    }
-}

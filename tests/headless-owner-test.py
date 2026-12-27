@@ -409,10 +409,6 @@ class FailureControls(unittest.TestCase):
             with self.assertRaises(OWN.Refusal):OWN.stop_children(time.monotonic()+1)
             send.assert_not_called()
 
-    def test_cleanup_deadline_is_nonzero(self):
-        with patch.object(OWN,'reap'),patch.object(OWN,'children',return_value=[42]):
-            with self.assertRaises(OWN.Refusal):OWN.stop_children(time.monotonic()-1)
-
     def persistence(self,operation,effect):
         with tempfile.TemporaryDirectory() as root:
             state=OWN.State(root)

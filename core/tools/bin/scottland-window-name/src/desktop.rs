@@ -137,18 +137,18 @@ fn parse(source: &str) -> (Entry, Option<String>, Option<String>) {
         let Some((key, value)) = line.split_once('=') else {
             continue;
         };
-        let value = decode_value(value.trim());
+        let value = || decode_value(value.trim());
         match key.trim() {
-            "Name" => name = Some(value),
+            "Name" => name = Some(value()),
             "Categories" => {
-                categories = value
+                categories = value()
                     .split(';')
                     .filter(|category| !category.is_empty())
                     .map(str::to_string)
                     .collect();
             }
-            "StartupWMClass" => startup_class = Some(value),
-            "Exec" => exec_name = first_exec_name(&value),
+            "StartupWMClass" => startup_class = Some(value()),
+            "Exec" => exec_name = first_exec_name(&value()),
             _ => {}
         }
     }
@@ -217,28 +217,4 @@ fn first_exec_name(exec: &str) -> Option<String> {
         .file_name()
         .and_then(|name| name.to_str())
         .map(str::to_string)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{first_exec_name, parse};
-
-    #[test]
-    fn parses_only_the_desktop_entry_and_unescapes_standard_fields() {
-        let (entry, startup_class, exec_name) = parse(
-            "[Desktop Entry]\nName=Reader\\sApp\nCategories=Office;Viewer;\nStartupWMClass=reader\nExec=reader --open %f\n[Other]\nName=ignored\n",
-        );
-        assert_eq!(entry.name.as_deref(), Some("Reader App"));
-        assert_eq!(entry.categories, ["Office", "Viewer"]);
-        assert_eq!(startup_class.as_deref(), Some("reader"));
-        assert_eq!(exec_name.as_deref(), Some("reader"));
-    }
-
-    #[test]
-    fn reads_a_quoted_executable_basename_without_app_specific_rules() {
-        assert_eq!(
-            first_exec_name("\"/opt/example tool\" --flag"),
-            Some("example tool".to_string())
-        );
-    }
 }

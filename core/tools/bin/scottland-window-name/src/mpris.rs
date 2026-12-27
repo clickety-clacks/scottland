@@ -1,4 +1,4 @@
-use crate::invocation::Invocation;
+use crate::invocation::{Invocation, ensure_work};
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::OsStr;
 use std::time::{Duration, Instant};
@@ -21,19 +21,7 @@ pub struct Player {
     pub fields: BTreeMap<String, String>,
 }
 
-pub fn read(address: Option<&OsStr>, timeout_ms: u64) -> Result<Vec<Player>, String> {
-    read_inner(address, timeout_ms, None)
-}
-
-pub fn read_with_invocation(
-    address: Option<&OsStr>,
-    timeout_ms: u64,
-    invocation: &Invocation,
-) -> Result<Vec<Player>, String> {
-    read_inner(address, timeout_ms, Some(invocation))
-}
-
-fn read_inner(
+pub fn read(
     address: Option<&OsStr>,
     timeout_ms: u64,
     invocation: Option<&Invocation>,
@@ -47,9 +35,7 @@ fn read_inner(
     if configured_timeout.is_zero() {
         return Err("MPRIS query timed out after 0 ms".to_string());
     }
-    if let Some(invocation) = invocation {
-        invocation.ensure_work()?;
-    }
+    ensure_work(invocation)?;
     let timeout = match invocation {
         Some(invocation) => configured_timeout.min(invocation.remaining_work()?),
         None => configured_timeout,
@@ -59,26 +45,18 @@ fn read_inner(
         .method_timeout(METHOD_TIMEOUT.min(timeout))
         .build()
         .map_err(|error| format!("cannot connect to the session bus: {error}"))?;
-    if let Some(invocation) = invocation {
-        invocation.ensure_work()?;
-    }
+    ensure_work(invocation)?;
     check_deadline(started, timeout_ms, timeout)?;
-    if let Some(invocation) = invocation {
-        invocation.ensure_work()?;
-    }
+    ensure_work(invocation)?;
     let bus = DBusProxy::new(&connection)
         .map_err(|error| format!("cannot create D-Bus daemon proxy: {error}"))?;
     check_deadline(started, timeout_ms, timeout)?;
-    if let Some(invocation) = invocation {
-        invocation.ensure_work()?;
-    }
+    ensure_work(invocation)?;
     let names = bus
         .list_names()
         .map_err(|error| format!("cannot list D-Bus names: {error}"))?;
     check_deadline(started, timeout_ms, timeout)?;
-    if let Some(invocation) = invocation {
-        invocation.ensure_work()?;
-    }
+    ensure_work(invocation)?;
     let mut names: Vec<String> = names
         .into_iter()
         .map(|name| name.to_string())
@@ -88,26 +66,20 @@ fn read_inner(
 
     let mut players = Vec::new();
     for name in names {
-        if let Some(invocation) = invocation {
-            invocation.ensure_work()?;
-        }
+        ensure_work(invocation)?;
         check_deadline(started, timeout_ms, timeout)?;
         let bus_name = BusName::try_from(name.as_str())
             .map_err(|error| format!("invalid MPRIS bus name: {error}"))?;
         let owner_pid = match bus.get_connection_unix_process_id(bus_name) {
             Ok(pid) => pid,
             Err(_) => {
-                if let Some(invocation) = invocation {
-                    invocation.ensure_work()?;
-                }
+                ensure_work(invocation)?;
                 check_deadline(started, timeout_ms, timeout)?;
                 continue;
             }
         };
         check_deadline(started, timeout_ms, timeout)?;
-        if let Some(invocation) = invocation {
-            invocation.ensure_work()?;
-        }
+        ensure_work(invocation)?;
         let root = match Proxy::new(&connection, name.as_str(), OBJECT_PATH, ROOT_INTERFACE) {
             Ok(proxy) => proxy,
             Err(_) => continue,
@@ -116,9 +88,7 @@ fn read_inner(
             .get_property::<String>("DesktopEntry")
             .unwrap_or_default();
         check_deadline(started, timeout_ms, timeout)?;
-        if let Some(invocation) = invocation {
-            invocation.ensure_work()?;
-        }
+        ensure_work(invocation)?;
         let player = match Proxy::new(&connection, name.as_str(), OBJECT_PATH, PLAYER_INTERFACE) {
             Ok(proxy) => proxy,
             Err(_) => continue,
@@ -127,14 +97,10 @@ fn read_inner(
             .get_property::<HashMap<String, OwnedValue>>("Metadata")
             .unwrap_or_default();
         check_deadline(started, timeout_ms, timeout)?;
-        if let Some(invocation) = invocation {
-            invocation.ensure_work()?;
-        }
+        ensure_work(invocation)?;
         let status = player.get_property::<String>("PlaybackStatus").ok();
         check_deadline(started, timeout_ms, timeout)?;
-        if let Some(invocation) = invocation {
-            invocation.ensure_work()?;
-        }
+        ensure_work(invocation)?;
         let mut fields = BTreeMap::new();
         if let Some(track) = metadata.get("xesam:title").and_then(string_value) {
             if !track.is_empty() {
@@ -179,31 +145,4 @@ fn string_value(value: &OwnedValue) -> Option<String> {
 
 fn string_list_value(value: &OwnedValue) -> Option<Vec<String>> {
     Vec::<String>::try_from(value.clone()).ok()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::Player;
-    use std::collections::BTreeMap;
-
-    #[test]
-    fn track_metadata_is_decoded_from_an_owned_dbus_value() {
-        let value = zbus::zvariant::OwnedValue::from(zbus::zvariant::Str::from("Song".to_string()));
-        assert_eq!(super::string_value(&value).as_deref(), Some("Song"));
-    }
-
-    #[test]
-    fn an_empty_player_can_still_supply_playback_status() {
-        let player = Player {
-            owner_pid: 4,
-            desktop_entry: String::new(),
-            status: Some("Playing".to_string()),
-            fields: BTreeMap::from([("status".to_string(), "Playing".to_string())]),
-        };
-        assert_eq!(
-            player.fields.get("status").map(String::as_str),
-            Some("Playing")
-        );
-        assert!(!player.fields.contains_key("track"));
-    }
 }

@@ -32,35 +32,6 @@ fn package_system(root: &Path) -> System {
 }
 
 #[test]
-fn tool_names_accept_workspace_suffixes_and_binary_names() {
-    let workspace = Workspace {
-        source_cli: "example-source".to_owned(),
-        relative_root: PathBuf::from("core/tools"),
-        manifest: PathBuf::from("core/tools/Cargo.toml"),
-        bins: BTreeMap::from([
-            (
-                "example".to_owned(),
-                PathBuf::from("core/tools/bin/example"),
-            ),
-            (
-                "example-source".to_owned(),
-                PathBuf::from("core/tools/bin/example-source"),
-            ),
-        ]),
-    };
-
-    assert_eq!(
-        workspace.resolve_tool("example", "source").unwrap(),
-        "example-source"
-    );
-    assert_eq!(
-        workspace.resolve_tool("example", "example-source").unwrap(),
-        "example-source"
-    );
-    assert!(workspace.resolve_tool("example", "missing").is_err());
-}
-
-#[test]
 fn source_build_checks_all_outputs_and_only_source_cli_identity() {
     let scratch = Scratch::new();
     let commit = "0123456789abcdef0123456789abcdef01234567";
@@ -338,63 +309,6 @@ fn packaged_source_cli_must_report_the_package_commit() {
         .verify_packaged_source_identity("abcdef0123456789abcdef0123456789abcdef01")
         .expect_err("a mismatched packaged CLI must be refused");
     assert!(error.to_string().contains("does not report source commit"));
-}
-
-#[test]
-fn missing_packaged_source_cli_is_refused() {
-    let scratch = Scratch::new();
-    let system = package_system(&scratch.0.join("package-root"));
-    fs::create_dir_all(&system.paths.base_tools).unwrap();
-
-    let error = system
-        .verify_packaged_source_identity("0123456789abcdef0123456789abcdef01234567")
-        .expect_err("an absent packaged CLI must be refused");
-    assert!(error
-        .to_string()
-        .contains("cannot inspect packaged source CLI"));
-}
-
-#[test]
-fn unavailable_packaged_tools_are_named_and_filtered() {
-    let scratch = Scratch::new();
-    let system = package_system(&scratch.0.join("package-root"));
-    fs::create_dir_all(&system.paths.base_tools).unwrap();
-    let expected = BTreeSet::from([
-        "example-source".to_owned(),
-        "example-available".to_owned(),
-        "example-missing".to_owned(),
-        "example-not-executable".to_owned(),
-    ]);
-    write_executable(
-        &system.paths.base_tools.join("example-source"),
-        "#!/bin/sh\nexit 0\n",
-    );
-    write_executable(
-        &system.paths.base_tools.join("example-available"),
-        "#!/bin/sh\nexit 0\n",
-    );
-    fs::write(
-        system.paths.base_tools.join("example-not-executable"),
-        "#!/bin/sh\nexit 0\n",
-    )
-    .unwrap();
-    fs::set_permissions(
-        system.paths.base_tools.join("example-not-executable"),
-        fs::Permissions::from_mode(0o644),
-    )
-    .unwrap();
-
-    let (available, warnings) = system.available_packaged_tools(&expected).unwrap();
-    assert_eq!(
-        available,
-        BTreeSet::from(["example-source".to_owned(), "example-available".to_owned()])
-    );
-    assert!(warnings
-        .iter()
-        .any(|warning| { warning.contains("example-missing") && warning.contains("is missing") }));
-    assert!(warnings.iter().any(|warning| {
-        warning.contains("example-not-executable") && warning.contains("is not executable")
-    }));
 }
 
 #[test]

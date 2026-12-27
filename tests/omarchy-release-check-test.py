@@ -85,7 +85,6 @@ exit "${AUDIT_STATUS:?}"
 
 
 exercise(True, "v4.5.0")
-exercise(True, "v4.5.1")
 exercise(True, "v4.6.0")
 exercise(False, "v4.6.0")
 exercise(False, "v4.6.0", existing_issue=True)

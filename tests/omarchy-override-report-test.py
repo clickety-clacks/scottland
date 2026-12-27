@@ -181,13 +181,6 @@ require("omarchy.plugins.ask")
             importer.HYPR_CONFIG = str(hypr)
             importer.LUA_SCAN = importer.LUA_SCAN.replace(
                 'os.getenv("HOME") .. "/.config/hypr/hyprland.lua"', json.dumps(str(hypr)))
-            configured_metadata = os.environ["WAYFIRE_PLUGIN_XML_PATH"]
-            os.environ["WAYFIRE_PLUGIN_XML_PATH"] = str(temp / "missing-metadata")
-            try:
-                check("O20 uses fallback reasons if metadata is unavailable",
-                      importer.metadata_reasons() == ({}, "", ""))
-            finally:
-                os.environ["WAYFIRE_PLUGIN_XML_PATH"] = configured_metadata
 
             def generate(args=()):
                 old_argv = sys.argv

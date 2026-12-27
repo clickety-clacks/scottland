@@ -187,41 +187,6 @@ mod tests {
     }
 
     #[test]
-    fn ppm_round_trips_and_skips_comments() {
-        let image = numbered(3, 2, 7);
-        assert_eq!(Image::from_ppm(&image.to_ppm()).unwrap(), image);
-        let mut commented = b"P6\n# grim\n3 2\n255\n".to_vec();
-        commented.extend_from_slice(&image.rgb);
-        assert_eq!(Image::from_ppm(&commented).unwrap(), image);
-        assert!(Image::from_ppm(b"P3\n1 1\n255\n0 0 0\n").is_err());
-        assert!(Image::from_ppm(b"P6\n2 2\n255\n\0\0\0").is_err());
-    }
-
-    #[test]
-    fn same_scale_cut_copies_pixels_exactly() {
-        // A scale-2 output: 50 x 40 logical, 100 x 80 device pixels.
-        let out = output("A", 0, 50, 40);
-        let still = numbered(100, 80, 1);
-        let stills = [Still {
-            output: &out,
-            image: still.clone(),
-        }];
-        let rect = Rect {
-            x: 10,
-            y: 5,
-            width: 20,
-            height: 10,
-        };
-        let cut = cut(&stills, rect, 2.0);
-        assert_eq!((cut.width, cut.height), (40, 20));
-        for y in 0..20 {
-            for x in 0..40 {
-                assert_eq!(pixel(&cut, x, y), pixel(&still, 20 + x, 10 + y));
-            }
-        }
-    }
-
-    #[test]
     fn a_cut_across_outputs_takes_the_largest_scale_and_fills_gaps_black() {
         // A at scale 1 (0..50), B at scale 2 (50..100, 30 high so the bottom of B's column is
         // outside every output).

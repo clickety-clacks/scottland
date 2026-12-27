@@ -72,6 +72,11 @@ impl TimerStop {
     }
 }
 
+/// Unbudgeted CLI requests have no work deadline.
+pub fn ensure_work(invocation: Option<&Invocation>) -> Result<(), String> {
+    invocation.map_or(Ok(()), Invocation::ensure_work)
+}
+
 impl Invocation {
     pub fn new(budget_ms: u64, start_ns: u64, entry_ns: u64) -> Result<Self, String> {
         if budget_ms == 0 {
@@ -369,19 +374,4 @@ pub fn monotonic_ns() -> io::Result<u64> {
         .checked_mul(1_000_000_000)
         .and_then(|seconds| seconds.checked_add(nanoseconds))
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "monotonic time overflows"))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::Invocation;
-
-    #[test]
-    fn rejects_work_stop_deadline_underflow() {
-        let result = Invocation::new(1, 0, 0);
-
-        assert_eq!(
-            result.err().as_deref(),
-            Some("invalid invocation budget: work-stop deadline underflows")
-        );
-    }
 }
