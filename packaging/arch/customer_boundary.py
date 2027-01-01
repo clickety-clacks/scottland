@@ -210,10 +210,10 @@ class Package:
                             # Native CLI help is embedded in printable strings
                             # in the delivered executable, and can be read offline.
                             if data.startswith(b"\x7fELF"):
-                                strings = "\n".join(
-                                    part.decode("ascii") for part in re.findall(rb"[ -~\t\n]{4,}", data)
-                                )
-                                self.native[name] = strings
+                                runs = [part.decode("ascii") for part in re.findall(rb"[ -~\t\n]{4,}", data)]
+                                strings = "\n".join(runs)
+                                filenames = {part for part in runs if re.fullmatch(r"[\w.+@-]+", part)}
+                                self.native[name] = (strings, filenames)
                                 self.covered_paths[name] = file_sha256
                                 content = usage_text(strings)
                                 if content:
@@ -310,8 +310,11 @@ def arch_command_provider(member):
     return next((name for name in sorted(packages) if member in packages[name][2]), None)
 
 
-def native_path(value, program, strings):
-    """Match a literal path or the components of a program's standard lookup path."""
+def native_path(value, program, strings, filenames, source_paths):
+    """Resolve complete path tokens, corroborating merged Rust literals with source."""
+    def whole(literal):
+        return bool(re.search(r"(?<![\w./+@-])" + re.escape(literal) + r"(?![\w./+@-])", strings))
+
     for root, marker in (
         ("$XDG_RUNTIME_DIR", "XDG_RUNTIME_DIR"),
         ("~/.local/state", ".local"),
@@ -322,13 +325,25 @@ def native_path(value, program, strings):
             continue
         relative = value.removeprefix(root + "/")
         directory, _, leaf = relative.rpartition("/")
+
+        def full_path(candidate):
+            return (
+                candidate in filenames
+                or ("/" in candidate and whole(candidate))
+                or whole(marker + "/" + candidate)
+                or (root in {"~/.config", "/etc/xdg"} and whole("$XDG_CONFIG_HOME/" + candidate))
+            )
+
         if leaf.startswith("$"):
-            if leaf[1:] in strings and directory + "/config" in strings:
-                return True
-        elif relative in strings or relative.replace("/", "") in strings:
+            return whole(leaf[1:]) and full_path(directory + "/config")
+        if full_path(relative):
             return True
-        elif root == "~/.local/state" and directory == posixpath.basename(program) and leaf in strings:
+        if directory == posixpath.basename(program) and leaf in filenames:
             return True
+        # Rust can merge adjacent literals without a delimiter. A byte
+        # substring is only a hint: the tagged source must join the complete
+        # same filename and directory before it can resolve that reference.
+        return leaf in strings and relative in source_paths()
     return False
 
 
@@ -534,7 +549,7 @@ class ReferenceCheck:
             posixpath.basename(name): name for name in sorted(programs.keys() | links.keys())
             if name.startswith(("usr/bin/", "bin/", "usr/lib/scottland/libexec/"))
         }
-        native = {file: strings for item in relevant for file, strings in item.native.items()}
+        native = [(item, file, *evidence) for item in relevant for file, evidence in item.native.items()]
         sources = {
             name: source for item in relevant for name, source in item.texts.items()
             if name in item.programs or name == ".INSTALL"
@@ -590,6 +605,31 @@ class ReferenceCheck:
             proofs({url: digest_bytes(data)}, tag)
             return data
 
+        @cache
+        def native_source_paths(owner):
+            if not re.fullmatch(r"https://github\.com/[\w.-]+/[\w.-]+", owner.project):
+                return set()
+            version = owner.version.rsplit("-", 1)[0]
+            tag = "v" + version
+            repo = urlsplit(owner.project).path
+            url = f"https://codeload.github.com{repo}/tar.gz/refs/tags/{tag}"
+            try:
+                data = self.get(url)
+                with tarfile.open(fileobj=io.BytesIO(data)) as archive:
+                    sources = [
+                        archive.extractfile(member).read().decode(errors="replace")
+                        for member in archive if member.isfile() and member.name.endswith(".rs")
+                        and member.name.partition("/")[2].startswith("src/")
+                    ]
+            except (OSError, ValueError, tarfile.TarError):
+                return set()
+            proofs({url: digest_bytes(data)}, tag)
+            join = r'\.join\(\s*"[^"\n]+"\s*\)'
+            return {
+                "/".join(re.findall(r'"([^"\n]+)"', chain))
+                for source in sources for chain in re.findall(r"(?:" + join + r"\s*)+", source)
+            }
+
         def arch(*additions):
             package_names = dependencies.union(additions)
             for tree in omarchy():
@@ -627,7 +667,7 @@ class ReferenceCheck:
                     return None
             return None
 
-        def path(file, value, implementation=False, line=""):
+        def path(file, value, implementation=False, line="", optional=False):
             value, _, fragment = value.partition("#")
             value = installed_path(unquote(value))
             if fragment and not value:
@@ -669,7 +709,8 @@ class ReferenceCheck:
                                         re.escape(setting[1]) + r"""['"]""")
                     if any(reader.search(source) for source in sources.values()):
                         return
-            if any(native_path(value, program, strings) for program, strings in native.items()):
+            if any(native_path(value, program, strings, filenames, lambda: native_source_paths(owner))
+                   for owner, program, strings, filenames in native):
                 return
             if value.startswith(runtime_roots):
                 if any(source != file or implementation for source in runtime_paths.get(value, ())):
@@ -758,6 +799,8 @@ class ReferenceCheck:
                     with tarfile.open(fileobj=io.BytesIO(data)) as archive:
                         if any(value in {member, member.partition("/")[2]} for member in archive.getnames()):
                             return
+            if optional:
+                return "path explicitly described as unused"
             raise ValueError("path is absent from the package and its public runtime")
 
         def command(file, executable, arguments):
@@ -926,12 +969,14 @@ class ReferenceCheck:
             # same location. Keep one result for the same outcome.
             row = {"file": file, "line": line, "reference": reference}
             try:
-                resolve()
+                explanation = resolve()
             except (OSError, ValueError) as error:
                 row["reason"] = str(error)
                 key += (row["reason"],)
                 section = "findings"
             else:
+                if explanation:
+                    row["reason"] = explanation
                 section = "resolved"
             if key not in seen_references:
                 seen_references.add(key)
@@ -1020,9 +1065,9 @@ class ReferenceCheck:
                     if value.endswith(("/{sys.argv", "/$")):
                         continue  # Interpolated process ID in shell/Python snippets.
                     mentions = tuple(re.finditer(re.escape(value), line))
-                    if mentions and all(NEGATED_PATH.search(line[:match.start()]) for match in mentions):
-                        continue
-                    check(value, number, file, lambda: path(file, value, implementation=source and not comment, line=line))
+                    optional = bool(mentions) and all(NEGATED_PATH.search(line[:match.start()]) for match in mentions)
+                    check(value, number, file,
+                          lambda: path(file, value, implementation=source and not comment, line=line, optional=optional))
             if file == ".PKGINFO":
                 continue
             fragments = [

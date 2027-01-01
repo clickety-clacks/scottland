@@ -402,10 +402,18 @@ class PublishReleaseTests(unittest.TestCase):
             "widget-extra\n"
             "```\n"
         )
-        runtime = b"\x7fELF\0XDG_RUNTIME_DIRnative.sock\0.localnames.json\0"
+        runtime = b"\x7fELF\0XDG_RUNTIME_DIRnative.sock\0.localnames.json\0A message with a word n in it\0"
+        source = b'root.join("native.sock"); root.join("fixture-runtime").join("names.json");'
+        source_archive = io.BytesIO()
+        with tarfile.open(fileobj=source_archive, mode="w:gz") as archive:
+            member = tarfile.TarInfo("scottland-0.4.16/src/runtime.rs")
+            member.size = len(source)
+            archive.addfile(member, io.BytesIO(source))
 
         def public_get(url):
             responses = {
+                "https://codeload.github.com/clickety-clacks/scottland/tar.gz/refs/tags/v0.4.16":
+                    source_archive.getvalue(),
                 "https://code.claude.com/docs/en/cli-reference.md": b"Usage: claude --resume",
                 "https://code.claude.com/docs/en/settings.md": b"User settings: ~/.claude/settings.json",
                 "https://github.com/clickety-clacks/scottland/releases/download/v1.2.3/archive.tar.gz": b"asset",
@@ -433,6 +441,10 @@ class PublishReleaseTests(unittest.TestCase):
         private_home = "/" + "home/" + "fixture-user/.fixture-ops/keys.json"
         planted = (
             ("Read `$XDG_RUNTIME_DIR/unknown.sock`.\n", "$XDG_RUNTIME_DIR/unknown.sock"),
+            ("Read `$XDG_RUNTIME_DIR/native`.\n", "$XDG_RUNTIME_DIR/native"),
+            ("Read `$XDG_RUNTIME_DIR/a`.\n", "$XDG_RUNTIME_DIR/a"),
+            ("Read `~/.local/state/fixture-runtime/n`.\n", "~/.local/state/fixture-runtime/n"),
+            ("Read `~/.local/state/fixture-runtime/names.js`.\n", "~/.local/state/fixture-runtime/names.js"),
             (f"It never reads `{private_home}`.\n", private_home),
             ("```sh\nclaude fixture-ops\n```\n", "claude fixture-ops"),
             ("```sh\nfixture-ops\n```\n", "fixture-ops"),
@@ -443,6 +455,7 @@ class PublishReleaseTests(unittest.TestCase):
             with self.subTest(reference=reference):
                 self.build_packages("companion", {
                     ".PKGINFO": ("pkgname = companion\npkgver = 0.4.16-1\n"
+                                 "url = https://github.com/clickety-clacks/scottland\n"
                                  "optdepend = widget-extras-bin: optional tool\n", 0o644),
                     "usr/bin/fixture-runtime": (runtime, 0o755),
                     doc: (readme + extra, 0o644),
