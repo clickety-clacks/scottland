@@ -310,3 +310,9 @@ inert node.)
 Attention bulging is measured as shore motion, separately from emission, by
 `tests/attention-bulge-test.sh` (GO17/WG15): cached and exact goo stay asleep;
 per-window fallback halos visibly bulge too. See the 2026-10-03 correction in docs/goo.md.
+
+## Release publication
+
+| ID | Invariant | Verification |
+|---|---|---|
+| RP1 | Before making a staged draft public, the publisher checks customer references in the release body and the exact signed archives attached to the draft. The check reads package contents in isolation and resolves references using shipped files, shipped command surfaces and anonymously accessible dependency or upstream evidence. Unresolved references leave the draft private. The signed bundle retains the results by archive SHA-256 in `CHECK-A.json`. | `tests/publish-release-test.py` drives the publish path with matching signed archives and with bad references in newly shipped files, setup messages and release notes. |

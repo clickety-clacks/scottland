@@ -1,53 +1,170 @@
 #!/usr/bin/env python3
 """The publisher must leave drafts alone until the VM and staged assets agree."""
 import importlib.util
+import io
+import hashlib
 import json
+import re
+import subprocess
+import sys
+import tarfile
 from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
+from urllib.error import HTTPError
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "packaging/arch"))
 SPEC = importlib.util.spec_from_file_location(
     "publish_release", ROOT / "packaging/arch/publish-release.py"
 )
 publisher = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(publisher)
+import customer_boundary
 
 
 class PublishReleaseTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        keyring = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(keyring.cleanup)
+        cls.gpg = ["gpg", "--homedir", keyring.name, "--batch", "--pinentry-mode", "loopback", "--passphrase", ""]
+        subprocess.run([*cls.gpg, "--quick-generate-key", "Release fixture signing key",
+                        "ed25519", "sign", "0"], check=True, capture_output=True)
+
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
         self.payload = self.root / "payload"
         self.payload.mkdir()
-        signatures_dir = self.root / "signatures"
-        signatures_dir.mkdir()
-        self.module_sha = "d" * 64
-        mocked_module = patch.object(publisher, "module_digest", return_value=self.module_sha)
-        mocked_module.start()
-        self.addCleanup(mocked_module.stop)
+        (self.root / "signatures").mkdir()
+        self.build_packages()
+        self.corrupt_draft = False
+        self.body = "Run `scottland-check-fixture --list`."
+        arch = patch.object(customer_boundary, "arch_inventory", return_value=(
+            {"usr/bin/sh": "bash", "usr/bin/du": "coreutils", "usr/bin/python3": "python"}, {}, {"bash": "5.2", "coreutils": "9.0"},
+        ))
+        arch.start()
+        self.addCleanup(arch.stop)
+        registry = patch.object(customer_boundary, "arch_command_provider", return_value=None)
+        registry.start()
+        self.addCleanup(registry.stop)
+        network = patch.object(customer_boundary, "fetch", side_effect=self.anonymous_public_fixture)
+        network.start()
+        self.addCleanup(network.stop)
+
+    @staticmethod
+    def anonymous_public_fixture(url):
+        if url == "https://raw.githubusercontent.com/WayfireWM/wayfire/v0.11.0/src/main.cpp":
+            return b"Usage: wayfire -c, --config CONFIG"
+        if url == "https://man.archlinux.org/man/du.1.en.txt":
+            return b"Usage: du -s, --summarize -h, --human-readable"
+        if url == "https://haikarainen.github.io/light/":
+            raise HTTPError(url, 404, "Not Found", {}, None)
+        if url.startswith("https://github.com/clickety-clacks/scottland/blob/"):
+            return b"A public source file is reachable without authentication."
+        if url == "https://github.com/clickety-clacks/scottland":
+            return b"Public package home page."
+        raise PermissionError("anonymous reader cannot open the link")
+
+    def build_packages(self, name="scottland", extra=None):
         self.source_commit = "a" * 40
         self.source_tree = "b" * 40
         self.assets = {}
         packages = []
         signatures = []
         rows = []
-        for name in sorted(publisher.PACKAGES):
-            filename = f"{name}-0.4.16-1-x86_64.pkg.tar.zst"
+        for package in sorted(publisher.PACKAGES | {"companion"}):
+            filename = f"{package}-0.4.16-1-x86_64.pkg.tar.zst"
             target = self.payload / filename
-            target.write_text(name)
+            files = {
+                ".PKGINFO": (f"pkgname = {package}\npkgver = 0.4.16-1\n"
+                             "url = https://github.com/clickety-clacks/scottland\n", 0o644),
+                ".BUILDINFO": ("format = 2\nbuilddir = /build/fixture/src\n"
+                               "startdir = /build/fixture\n", 0o644),
+                ".MTREE": ("#mtree\n./usr type=dir\n", 0o644),
+            }
+            if package == "scottland":
+                files[".PKGINFO"] = (files[".PKGINFO"][0] + "depend = wayfire=0.11.0\n"
+                                     "depend = companion\n", 0o644)
+                files.update({
+                    publisher.CORE_MODULE: ("native module fixture", 0o644),
+                    "usr/bin/scottland-check-fixture": (
+                        "#!/bin/sh\nprintf 'Usage: scottland-check-fixture --list\\n'\n"
+                        'directory="${XDG_RUNTIME_DIR}/scottland"\n'
+                        'touch "$directory/wayfire.ini"\n', 0o755
+                    ),
+                    "usr/share/scottland/skills/guide/SKILL.md": (
+                        "---\nname: guide\n---\n", 0o644
+                    ),
+                    "usr/share/scottland/guide.md": (
+                        "Run `scottland-check-fixture --list`. Read the `guide` skill.\n"
+                        "[Guide](skills/guide/SKILL.md)\n"
+                        "Run `wayfire --config /usr/share/companion/example.conf`.\n"
+                        "Read this guide in `Scottland`; ssh shells can read it too.\n"
+                        "See `$XDG_RUNTIME_DIR/scottland/wayfire.ini`.\n"
+                        "\n```bash\ndu -sh \"$XDG_RUNTIME_DIR\"/scottland/*\n```\n", 0o644
+                    ),
+                })
+            if package == "scottland-omarchy":
+                files[".PKGINFO"] = (files[".PKGINFO"][0] + "depend = scottland=0.4.16-1\n", 0o644)
+                files.update({
+                    "usr/lib/scottland/libexec/scottland-omarchy-fixture": (
+                        '#!/usr/bin/python3\n'
+                        'settings = str(Path(os.environ.get("XDG_CONFIG_HOME", Path.home()/".config"))'
+                        '/"scottland/fixture.ini")\n'
+                        'PACKAGE_DIRS = ["/usr/share/scottland/widgets"]\n', 0o755,
+                    ),
+                    "usr/share/scottland/skills/scottland-omarchy/SKILL.md": (
+                        "The adapter reads `~/.config/scottland/fixture.ini`.\n"
+                        "Use `$XDG_RUNTIME_DIR/scottland/wayfire.ini`.\n"
+                        "Widget packages may place files in `/usr/share/scottland/widgets`.\n", 0o644,
+                    ),
+                    "usr/share/polkit-1/actions/org.fixture.policy": (
+                        "<!DOCTYPE policyconfig PUBLIC \"-//Example//EN\"\n"
+                        " \"https://fixture.invalid/schema.dtd\">\n"
+                        "<policyconfig/>\n", 0o644,
+                    ),
+                })
+            if package == "scottland-sunlight":
+                files["usr/lib/systemd/user/fixture-companion.service"] = ("[Service]\n", 0o644)
+                files["usr/share/scottland/sunlight/default.conf"] = (
+                    "# Public project information https://github.com/clickety-clacks/scottland\n"
+                    "enabled = true\n", 0o644,
+                )
+            if package == "companion":
+                files["usr/share/companion/example.conf"] = ("enabled = true\n", 0o644)
+            if package == name and extra:
+                files.update(extra)
+            with tempfile.TemporaryFile() as raw:
+                with tarfile.open(fileobj=raw, mode="w") as archive:
+                    for path, (content, mode) in files.items():
+                        data = content.encode() if isinstance(content, str) else content
+                        member = tarfile.TarInfo(path)
+                        member.size = len(data)
+                        member.mode = mode
+                        archive.addfile(member, io.BytesIO(data))
+                raw.seek(0)
+                with target.open("wb") as compressed:
+                    subprocess.run(["zstd", "-q"], stdin=raw, stdout=compressed, check=True)
             self.assets[filename] = publisher.digest(target)
-            signature = signatures_dir / (filename + ".sig")
-            signature.write_text("signature " + name)
+            signature = self.root / "signatures" / (filename + ".sig")
+            signature.unlink(missing_ok=True)
+            subprocess.run([*self.gpg, "--detach-sign", "--output", str(signature), str(target)],
+                           check=True, capture_output=True)
+            subprocess.run([*self.gpg, "--verify", str(signature), str(target)], check=True, capture_output=True)
+            if package == "scottland":
+                self.module_sha = publisher.module_digest(target)
             signature_sha = publisher.digest(signature)
             signatures.append({"filename": filename, "payload_sha256": self.assets[filename],
                                "signature_sha256": signature_sha})
-            rows.append({"package": name, "version": "0.4.16-1", "architecture": "x86_64",
-                         "archive_sha256": self.assets[filename], "signature_sha256": signature_sha})
+            if package in publisher.PACKAGES:
+                rows.append({"package": package, "version": "0.4.16-1", "architecture": "x86_64",
+                             "archive_sha256": self.assets[filename], "signature_sha256": signature_sha})
             packages.append({
-                "name": name, "filename": filename, "sha256": self.assets[filename],
+                "name": package, "filename": filename, "sha256": self.assets[filename],
                 "version": "0.4.16-1", "architecture": "x86_64",
                 "source_revision": f"Scottland tag:v0.4.16-rc1 (resolved {self.source_commit})",
             })
@@ -90,8 +207,8 @@ class PublishReleaseTests(unittest.TestCase):
             })
         if args[:2] == ("release", "view"):
             return json.dumps({
-                "isDraft": True, "isPrerelease": False,
-                "assets": [{"name": name} for name in self.assets],
+                "isDraft": True, "isPrerelease": False, "body": self.body,
+                "assets": [{"name": asset} for name in self.assets for asset in (name, name + ".sig")],
             })
         if args[:2] == ("release", "download"):
             directory = Path(args[args.index("--dir") + 1])
@@ -103,6 +220,7 @@ class PublishReleaseTests(unittest.TestCase):
             (directory / "SHA256SUMS").write_text(sums)
             return ""
         if args[:2] == ("release", "edit"):
+            self.assertEqual(Path(args[args.index("--notes-file") + 1]).read_text(), self.body)
             return "synthetic publish success"
         self.fail(f"unexpected GitHub command: {args}")
 
@@ -189,8 +307,191 @@ class PublishReleaseTests(unittest.TestCase):
         self.corrupt_draft = False
         with patch.object(publisher, "gh", side_effect=self.fake_github) as gh:
             publisher.publish("v0.4.16", self.root, self.report)
-            gh.assert_called_with("release", "edit", "v0.4.16", "--repo", publisher.REPO,
-                                  "--draft=false", "--latest")
+            self.assertEqual(gh.call_args.args[:-1], ("release", "edit", "v0.4.16", "--repo",
+                             publisher.REPO, "--draft=false", "--latest", "--notes-file"))
+        receipt = json.loads((self.root / "CHECK-A.json").read_text())
+        self.assertEqual(receipt["status"], "pass")
+        self.assertEqual(set(receipt["archives"]), set(self.assets.values()))
+        self.assertEqual(receipt["source_commit"], "c" * 40)
+        self.assertEqual(receipt["checker"]["sha256"], publisher.digest(Path(customer_boundary.__file__)))
+        self.assertFalse(receipt["release_body"]["reusable"])
+        core = next(row for row in receipt["archives"].values() if row["package"] == "scottland")
+        self.assertEqual(core["version"], "0.4.16-1")
+        self.assertIn(".PKGINFO", core["covered_paths"])
+        self.assertNotIn(".BUILDINFO", core["covered_paths"])
+        self.assertIn("usr/share/scottland/guide.md", core["covered_paths"])
+        with subprocess.Popen(["tar", "-xOf", str(self.payload / core["filename"]), "usr/share/scottland/guide.md"],
+                              stdout=subprocess.PIPE) as extract:
+            self.assertEqual(hashlib.file_digest(extract.stdout, "sha256").hexdigest(),
+                             core["covered_paths"]["usr/share/scottland/guide.md"])
+            self.assertEqual(extract.wait(), 0)
+        sources = core["resolution_context"]["public_sources"]
+        proof = sources["https://raw.githubusercontent.com/WayfireWM/wayfire/v0.11.0/src/main.cpp"]
+        self.assertEqual(proof["tag"], "v0.11.0")
+
+    def test_inaccessible_references_keep_signed_draft_private(self):
+        bad_path = "/" + "opt/" + "fixture-only/missing.conf"
+        internal_id = "wi" + "_" + "d" * 8
+        home = "/" + "home/" + "fixture-user/settings.ini"
+        url = "https://" + "fixture.invalid/" + "notes"
+        doc = "usr/share/doc/companion/newly-shipped.md"
+        cases = (
+            (doc, "Run `obsolete-tool --list`.", "obsolete-tool"),
+            (doc, "Run `scottland-check-fixture --removed-option`.", "--removed-option"),
+            (doc, "Run `wayfire --removed-dependency-option`.", "--removed-dependency-option"),
+            ("usr/share/example/defaults.ini", f"source = {bad_path}", bad_path),
+            (doc, f"Read `{home}`.", home),
+            (doc, "Read the `missing-guide` skill.", "missing-guide"),
+            (doc, f"Release tracking record {internal_id}.", internal_id),
+            (doc, f"[Notes]({url})", url),
+            (".INSTALL", "\necho \"Run 'obsolete-install-tool' after upgrading\"\n", "obsolete-install-tool"),
+            (doc, "Run `ssh " + "fixture-machine`.", "fixture-machine"),
+        )
+        for file, content, reference in cases:
+            with self.subTest(reference=reference):
+                self.build_packages("scottland" if reference == "--removed-dependency-option" else "companion",
+                                    {file: (content, 0o644)})
+                self.write_report()
+                with patch.object(publisher, "gh", side_effect=self.fake_github) as gh:
+                    with self.assertRaises(ValueError) as error:
+                        publisher.publish("v0.4.16", self.root, self.report)
+                    self.assertIn(file, str(error.exception))
+                    self.assertIn(reference, str(error.exception))
+                    self.assertFalse(any(call.args[:2] == ("release", "edit") for call in gh.mock_calls))
+
+    def test_rc7_reference_classes_keep_signed_draft_private(self):
+        skill = "usr/share/scottland/agents/skills/scottland/operating.md"
+        config = "usr/share/scottland/scottland.ini"
+        dead_url = "https://haikarainen.github.io/light/"
+        self.build_packages(extra={
+            skill: (
+                "Read `README.md` for install instructions.\n"
+                "Run `make dev-install`, `make dev-uninstall`, `make plugin` or `make test-hooks`.\n"
+                "```bash\nSCOTTLAND_HEADLESS_DIR=OLD/build/test tests/reload-rehearsal-test.sh OLD\n```\n"
+                "Then use `tests/headless.sh`.\n", 0o644,
+            ),
+            config: (f"# Legacy command documentation: {dead_url}\n", 0o644),
+        })
+        self.write_report()
+        with patch.object(publisher, "gh", side_effect=self.fake_github) as gh:
+            with self.assertRaisesRegex(ValueError, "Check A failed"):
+                publisher.publish("v0.4.16", self.root, self.report)
+            self.assertFalse(any(call.args[:2] == ("release", "edit") for call in gh.mock_calls))
+        receipt = json.loads((self.root / "CHECK-A.json").read_text())
+        findings = {(finding["file"], finding["reference"])
+                    for row in receipt["archives"].values() for finding in row["findings"]}
+        self.assertEqual(findings, {(skill, reference) for reference in (
+            "README.md", "make dev-install", "make dev-uninstall", "make plugin", "make test-hooks",
+            "tests/headless.sh", "tests/reload-rehearsal-test.sh",
+        )} | {(config, dead_url)})
+
+    def test_signed_companion_resolves_runtime_and_public_integrations(self):
+        doc = "usr/share/doc/companion/guide.md"
+        readme = (
+            "It writes `$XDG_RUNTIME_DIR/native.sock` and "
+            "`~/.local/state/fixture-runtime/names.json`.\n"
+            "Settings live in `~/.config/fixture-runtime/config.toml`.\n"
+            "Read `~/.claude/settings.json` and run `claude --resume`.\n"
+            "It never reads or writes `config.toml`.\n"
+            "The optional package carries `fixture-companion.service`.\n"
+            "```sh\n"
+            "ver=1.2.3\n"
+            'base="https://github.com/clickety-clacks/scottland/releases/download/v${ver}"\n'
+            'curl -fsSL "$base/archive.tar.gz"\n'
+            'export PATH="$HOME/.local/bin:$PATH"\n'
+            "cargo build --locked\n"
+            "widget-extra\n"
+            "```\n"
+        )
+        runtime = (b"\x7fELF\0XDG_RUNTIME_DIRnative.sock\0.localnames.json\0A message with a word n in it\0"
+                   b"$XDG_CONFIG_HOME/fixture-runtime/config.toml\0")
+        source = b'root.join("native.sock"); root.join("fixture-runtime").join("names.json");'
+        source_archive = io.BytesIO()
+        with tarfile.open(fileobj=source_archive, mode="w:gz") as archive:
+            member = tarfile.TarInfo("scottland-0.4.16/src/runtime.rs")
+            member.size = len(source)
+            archive.addfile(member, io.BytesIO(source))
+
+        def public_get(url):
+            responses = {
+                "https://codeload.github.com/clickety-clacks/scottland/tar.gz/refs/tags/v0.4.16":
+                    source_archive.getvalue(),
+                "https://code.claude.com/docs/en/cli-reference.md": b"Usage: claude --resume",
+                "https://code.claude.com/docs/en/settings.md": b"User settings: ~/.claude/settings.json",
+                "https://github.com/clickety-clacks/scottland/releases/download/v1.2.3/archive.tar.gz": b"asset",
+                "https://specifications.freedesktop.org/basedir-spec/latest/": b"XDG user directories",
+                "https://man.archlinux.org/man/cargo-build.1.en.txt": b"Usage: cargo build --locked",
+                "https://aur.archlinux.org/cgit/aur.git/plain/PKGBUILD?h=widget-extras-bin": (
+                    b'pkgver=1.2.3\npkgrel=1\npackage() { install widget-extra "$pkgdir/usr/bin/widget-extra"; }'
+                ),
+                "https://man.archlinux.org/man/curl.1.en.txt": b"Usage: curl -f -s -S -L",
+            }
+            return responses[url] if url in responses else self.anonymous_public_fixture(url)
+
+        def archive_index(dependencies):
+            files = {"usr/bin/sh": "bash", "usr/bin/du": "coreutils", "usr/bin/python3": "python",
+                     "usr/bin/curl": "curl"}
+            versions = {"bash": "5.2", "coreutils": "9.0", "python": "3.13", "curl": "8.16"}
+            if "rust" in dependencies:
+                files["usr/bin/cargo"] = "rust"
+                versions["rust"] = "1.90"
+            return files, {}, versions
+
+        # Each allowance above keeps a planted-bad counterpart: an internal
+        # path phrased as a negation, a private tool that looks like a public
+        # or packaged CLI, and an internal name under an allowed home root.
+        private_home = "/" + "home/" + "fixture-user/.fixture-ops/keys.json"
+        planted = (
+            ("Read `$XDG_RUNTIME_DIR/unknown.sock`.\n", "$XDG_RUNTIME_DIR/unknown.sock"),
+            ("Read `$XDG_RUNTIME_DIR/native`.\n", "$XDG_RUNTIME_DIR/native"),
+            ("Read `$XDG_RUNTIME_DIR/a`.\n", "$XDG_RUNTIME_DIR/a"),
+            ("Read `~/.local/state/fixture-runtime/n`.\n", "~/.local/state/fixture-runtime/n"),
+            ("Read `~/.local/state/fixture-runtime/names.js`.\n", "~/.local/state/fixture-runtime/names.js"),
+            ("Read `~/.config/fixture-runtime/config.to`.\n", "~/.config/fixture-runtime/config.to"),
+            (f"It never reads `{private_home}`.\n", private_home),
+            ("```sh\nclaude fixture-ops\n```\n", "claude fixture-ops"),
+            ("```sh\nfixture-ops\n```\n", "fixture-ops"),
+            ("Read `~/.claude/fixture-ops.json`.\n", "~/.claude/fixture-ops.json"),
+            ("Read `~/.local/state/fixture-ops/names.json`.\n", "~/.local/state/fixture-ops/names.json"),
+        )
+        for extra, reference in (("", None), *planted):
+            with self.subTest(reference=reference):
+                self.build_packages("companion", {
+                    ".PKGINFO": ("pkgname = companion\npkgver = 0.4.16-1\n"
+                                 "url = https://github.com/clickety-clacks/scottland\n"
+                                 "optdepend = widget-extras-bin: optional tool\n", 0o644),
+                    "usr/bin/fixture-runtime": (runtime, 0o755),
+                    doc: (readme + extra, 0o644),
+                })
+                self.write_report()
+                with patch.object(publisher, "gh", side_effect=self.fake_github) as gh, \
+                     patch.object(customer_boundary, "fetch", side_effect=public_get), \
+                     patch.object(customer_boundary, "arch_inventory", side_effect=archive_index), \
+                     patch.object(customer_boundary, "arch_command_provider",
+                                  side_effect=lambda member: "rust" if member == "usr/bin/cargo" else None):
+                    if reference:
+                        with self.assertRaisesRegex(ValueError, re.escape(reference)):
+                            publisher.publish("v0.4.16", self.root, self.report)
+                        self.assertFalse(any(call.args[:2] == ("release", "edit") for call in gh.mock_calls))
+                    else:
+                        publisher.publish("v0.4.16", self.root, self.report)
+                receipt = json.loads((self.root / "CHECK-A.json").read_text())
+                companion = next(row for row in receipt["archives"].values() if row["package"] == "companion")
+                self.assertEqual([finding["reference"] for finding in companion["findings"]],
+                                 [reference] if reference else [])
+                versions = companion["resolution_context"]["dependency_versions"]
+                self.assertEqual(versions["rust"], "1.90")
+                self.assertEqual(versions["widget-extras-bin"], "1.2.3-1")
+                self.assertIn("scottland-sunlight-0.4.16-1-x86_64.pkg.tar.zst",
+                              companion["resolution_context"]["bundled_dependencies"])
+
+    def test_release_body_failure_keeps_matching_signed_draft_private(self):
+        self.write_report()
+        self.body = "Run `scottland-check-fixture --removed-option`."
+        with patch.object(publisher, "gh", side_effect=self.fake_github) as gh:
+            with self.assertRaisesRegex(ValueError, r"release body:1:.*--removed-option"):
+                publisher.publish("v0.4.16", self.root, self.report)
+            self.assertFalse(any(call.args[:2] == ("release", "edit") for call in gh.mock_calls))
 
 
 if __name__ == "__main__":

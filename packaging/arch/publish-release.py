@@ -10,6 +10,8 @@ import subprocess
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from customer_boundary import inspect, write_receipt
+
 REPO = "clickety-clacks/scottland"
 PACKAGES = {"scottland", "scottland-omarchy", "scottland-sunlight"}
 ROUTES = {"readme", "one_line_installer", "github_pacman_u", "add_plugin"}
@@ -137,6 +139,29 @@ def verified_candidate(bundle: Path, evidence_path: Path) -> tuple[dict[str, str
     return assets, tested_tag, commit
 
 
+def verified_companions(bundle: Path, filenames: set[str]) -> dict[str, str]:
+    """Bind attached companion packages to the same signed transfer as Core."""
+    if not filenames:
+        return {}
+    manifest = json.loads((bundle / "manifest.json").read_text())
+    signatures = json.loads((bundle / "SIGNATURES.json").read_text())
+    assets = {}
+    for filename in sorted(filenames):
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.+_-]*\.pkg\.tar\.zst", filename):
+            raise ValueError(f"unexpected companion package asset name: {filename}")
+        packages = [row for row in manifest["packages"] if row["filename"] == filename]
+        receipts = [row for row in signatures["signatures"] if row["filename"] == filename]
+        if len(packages) != 1 or len(receipts) != 1 or packages[0]["name"] in PACKAGES:
+            raise ValueError(f"draft companion package is not uniquely bound to the signed transfer: {filename}")
+        sha = digest(bundle / "payload" / filename)
+        sig_sha = digest(bundle / "signatures" / (filename + ".sig"))
+        if (sha != packages[0]["sha256"] or sha != receipts[0]["payload_sha256"]
+                or sig_sha != receipts[0]["signature_sha256"]):
+            raise ValueError(f"candidate payload or signature differs from the transfer: {filename}")
+        assets[filename] = sha
+    return assets
+
+
 def publish(tag: str, bundle: Path, evidence: Path) -> None:
     if not re.fullmatch(TAG, tag):
         raise ValueError("expected a Scottland version tag such as v0.4.16 or v0.4.16-rc1")
@@ -149,13 +174,14 @@ def publish(tag: str, bundle: Path, evidence: Path) -> None:
         raise ValueError("release tag source tree differs from the tested Scottland source")
 
     release = json.loads(
-        gh("release", "view", tag, "--repo", REPO, "--json", "isDraft,isPrerelease,assets")
+        gh("release", "view", tag, "--repo", REPO, "--json", "isDraft,isPrerelease,assets,body")
     )
     if release["isDraft"] is not True or release["isPrerelease"] != ("-rc" in tag):
         raise ValueError("stage the release as a draft with the correct prerelease status first")
-    package_assets = {asset["name"] for asset in release["assets"] if ".pkg.tar." in asset["name"]}
-    if package_assets != set(assets):
+    package_assets = {asset["name"] for asset in release["assets"] if ".pkg.tar." in asset["name"] and not asset["name"].endswith(".sig")}
+    if not set(assets) <= package_assets:
         raise ValueError("the draft package assets differ from the tested manifest")
+    assets.update(verified_companions(bundle, package_assets - assets.keys()))
     with TemporaryDirectory(prefix="scottland-release-check-") as directory:
         gh("release", "download", tag, "--repo", REPO, "--dir", directory,
            "--pattern", "*.pkg.tar.zst", "--pattern", "SHA256SUMS")
@@ -166,8 +192,28 @@ def publish(tag: str, bundle: Path, evidence: Path) -> None:
         if sums != {(sha256, name) for name, sha256 in assets.items()}:
             raise ValueError("draft SHA256SUMS does not match the VM-tested packages")
 
-    latest = "--latest=false" if release["isPrerelease"] else "--latest"
-    print(gh("release", "edit", tag, "--repo", REPO, "--draft=false", latest).strip())
+        # These private copies have the hashes already established against
+        # the staged signed bundle. Scan the copies before editing the draft.
+        body = release["body"]
+        report = inspect(
+            [Path(directory) / name for name in assets], body, tag=tag, source_commit=final["sha"],
+            assets={item["name"]: assets.get(item["name"]) for item in release["assets"]},
+        )
+        receipt = bundle / "CHECK-A.json"
+        write_receipt(receipt, report)
+        if report["status"] != "pass":
+            sections = {row["filename"]: row for row in report["archives"].values()}
+            sections["release"] = report["release_body"]
+            findings = [
+                f"{name}: {row['file']}:{row['line']}: {row['reference']} ({row['reason']})"
+                for name, section in sections.items() for row in section["findings"]
+            ]
+            raise ValueError("Check A failed (see CHECK-A.json)\n" + "\n".join(findings))
+        notes = Path(directory) / "verified-release-notes.md"
+        notes.write_text(body, encoding="utf-8")
+        latest = "--latest=false" if release["isPrerelease"] else "--latest"
+        print(gh("release", "edit", tag, "--repo", REPO, "--draft=false", latest,
+                 "--notes-file", str(notes)).strip())
 
 
 def main() -> None:
