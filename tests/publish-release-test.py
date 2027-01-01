@@ -4,6 +4,7 @@ import importlib.util
 import io
 import hashlib
 import json
+import re
 import subprocess
 import sys
 import tarfile
@@ -426,7 +427,19 @@ class PublishReleaseTests(unittest.TestCase):
                 versions["rust"] = "1.90"
             return files, {}, versions
 
-        for extra, reference in (("", None), ("Read `$XDG_RUNTIME_DIR/unknown.sock`.\n", "unknown.sock")):
+        # Each allowance above keeps a planted-bad counterpart: an internal
+        # path phrased as a negation, a private tool that looks like a public
+        # or packaged CLI, and an internal name under an allowed home root.
+        private_home = "/" + "home/" + "fixture-user/.fixture-ops/keys.json"
+        planted = (
+            ("Read `$XDG_RUNTIME_DIR/unknown.sock`.\n", "$XDG_RUNTIME_DIR/unknown.sock"),
+            (f"It never reads `{private_home}`.\n", private_home),
+            ("```sh\nclaude fixture-ops\n```\n", "claude fixture-ops"),
+            ("```sh\nfixture-ops\n```\n", "fixture-ops"),
+            ("Read `~/.claude/fixture-ops.json`.\n", "~/.claude/fixture-ops.json"),
+            ("Read `~/.local/state/fixture-ops/names.json`.\n", "~/.local/state/fixture-ops/names.json"),
+        )
+        for extra, reference in (("", None), *planted):
             with self.subTest(reference=reference):
                 self.build_packages("companion", {
                     ".PKGINFO": ("pkgname = companion\npkgver = 0.4.16-1\n"
@@ -441,7 +454,7 @@ class PublishReleaseTests(unittest.TestCase):
                      patch.object(customer_boundary, "arch_command_provider",
                                   side_effect=lambda member: "rust" if member == "usr/bin/cargo" else None):
                     if reference:
-                        with self.assertRaisesRegex(ValueError, reference):
+                        with self.assertRaisesRegex(ValueError, re.escape(reference)):
                             publisher.publish("v0.4.16", self.root, self.report)
                         self.assertFalse(any(call.args[:2] == ("release", "edit") for call in gh.mock_calls))
                     else:
@@ -449,7 +462,7 @@ class PublishReleaseTests(unittest.TestCase):
                 receipt = json.loads((self.root / "CHECK-A.json").read_text())
                 companion = next(row for row in receipt["archives"].values() if row["package"] == "companion")
                 self.assertEqual([finding["reference"] for finding in companion["findings"]],
-                                 ["$XDG_RUNTIME_DIR/" + reference] if reference else [])
+                                 [reference] if reference else [])
                 versions = companion["resolution_context"]["dependency_versions"]
                 self.assertEqual(versions["rust"], "1.90")
                 self.assertEqual(versions["widget-extras-bin"], "1.2.3-1")
