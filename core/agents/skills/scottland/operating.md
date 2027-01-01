@@ -6,7 +6,7 @@ so most work needs neither: settings in `~/.config/scottland/` apply live.
 ## Installation, upgrades and session selection
 
 Follow the install and upgrade instructions in the Scottland README
-(https://github.com/clickety-clacks/scottland#readme) for the current published tag.
+(https://github.com/clickety-clacks/scottland) for the current published tag.
 On Arch, install the `scottland` core package built from that tag; an integration may provide a
 separate companion package and skill. Confirm the selected tag and installed versions before
 attributing behavior to a release. The core skill is installed at
@@ -54,8 +54,7 @@ Only then reload the live session, and only with the user's go-ahead. Afterwards
 `~/.local/state/scottland/wayfire.log` for errors.
 
 To check whether a running session predates the installed build: compare the compositor's start
-time (`ps -o lstart= -C wayfire`) with when the build was installed (the package's install date, or
-in dev mode the snapshot's time: `ls -l --time-style=full-iso ~/.local/share/scottland/releases/`).
+time (`ps -o lstart= -C wayfire`) with the package's install date.
 A session that was reloaded since runs the copy named in `$XDG_RUNTIME_DIR/scottland/plugins/current`.
 
 ## Testing

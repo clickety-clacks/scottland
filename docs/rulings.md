@@ -273,3 +273,5 @@ Specified in windowing-keys.md WK36 and WP1.
 ### 2027-01-01 — Customer references at publication
 
 The existing publisher checks the release body and every attached signed package before it makes the draft public. A reference finds its target in the package set or in public material a customer can reach anonymously. The per-archive receipt uses the archive SHA-256 so downstream publishers can identify the same bytes. See [RP1](../core/INVARIANTS.md#release-publication).
+
+Check A resolves a helper's own usage line against a sibling executable with the same name in the archive. For a bare command, the public entry point takes precedence over a private helper with the same name. Check A follows that entry point to the packaged executable and checks native subcommands against its embedded command tables.
