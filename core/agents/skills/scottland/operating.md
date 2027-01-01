@@ -27,7 +27,7 @@ Before retiring one, inspect its links and saved files: removing it also removes
 `~/.config/scottland/scottland.ini`, so preserve personal configuration first and verify the
 packaged plugin in a fresh login afterward. Removing it does not uninstall packages. How to make
 and remove a development install is in the Development section of the README
-(https://github.com/clickety-clacks/scottland#development).
+(https://github.com/clickety-clacks/scottland/blob/0.4/README.md#development).
 
 ## Reloading
 
@@ -48,7 +48,7 @@ needed only for changes to the launcher or session hooks.
 the compositor's code under open windows, and a crash there loses every one of them. Rehearse on a
 test machine (never the user's daily machine), from source checkouts of the build the live session
 runs and the build you want to load. The rehearsal steps are in the Development section of the
-README (https://github.com/clickety-clacks/scottland#development).
+README (https://github.com/clickety-clacks/scottland/blob/0.4/README.md#development).
 
 Only then reload the live session, and only with the user's go-ahead. Afterwards check
 `~/.local/state/scottland/wayfire.log` for errors.

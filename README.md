@@ -392,10 +392,13 @@ packaged plugin in a fresh login. It does not uninstall packages.
 Before reloading anyone's live session, rehearse that exact reload headless on a test machine,
 never the user's daily machine. Use two source checkouts there, both built (`make plugin`,
 `make test-hooks`): OLD at the commit the live session runs, NEW at the build you want to load.
+Give both as absolute paths:
 
 ```bash
-cd NEW
-SCOTTLAND_HEADLESS_DIR=OLD/build/hl-rehearsal tests/reload-rehearsal-test.sh OLD
+OLD=/absolute/path/to/old-checkout
+NEW=/absolute/path/to/new-checkout
+cd "$NEW"
+SCOTTLAND_HEADLESS_DIR="$OLD/build/hl-rehearsal" tests/reload-rehearsal-test.sh "$OLD"
 ```
 
 It starts a headless session on OLD's build, opens windows and widgets with real input, reloads it
