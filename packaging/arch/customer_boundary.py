@@ -704,9 +704,10 @@ class ReferenceCheck:
                         raise ValueError("skill is absent from the unpacked packages and declared Omarchy release")
 
                     check(name, number, file, skill)
-                for match in IDENTITY.finditer(URL.sub("", line)):
+                without_urls = URL.sub("", line)
+                for match in IDENTITY.finditer(without_urls):
                     target = match[1] or match[2] or match[0]
-                    if match[1] and not any(mark in line[:match.start()] for mark in ("`", "047", "042", "$")) and (
+                    if match[1] and not without_urls[:match.start()].rstrip().endswith(("`", "'", '"', "$")) and (
                         "@" not in match[0] and "." not in target
                     ):
                         continue

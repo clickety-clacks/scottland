@@ -77,7 +77,8 @@ class PublishReleaseTests(unittest.TestCase):
                     "usr/share/scottland/guide.md": (
                         "Run `scottland-check-fixture --list`. Read the `guide` skill.\n"
                         "[Guide](skills/guide/SKILL.md)\n"
-                        "Run `wayfire --config /usr/share/companion/example.conf`.\n", 0o644
+                        "Run `wayfire --config /usr/share/companion/example.conf`.\n"
+                        "Read this guide in `Scottland`; ssh shells can read it too.\n", 0o644
                     ),
                 })
             if package == "companion":
