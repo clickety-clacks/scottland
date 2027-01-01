@@ -66,6 +66,28 @@ TB_COMMIT = "0172016efcdf098b3ae0760a1cd4ace53e36329a"
 TB_SHA = "a005d6ee8b65f5f721981c378e932b5cc402aad21eac238156d0404136ff70c1"
 
 
+# Public vendor entry points for tools that are distributed outside Arch.
+# The name selects a reference to check; entries here do not grant options,
+# commands or config paths.
+VENDOR_DOCS = {
+    "claude": ("https://code.claude.com/docs/en/cli-reference.md",
+               "https://code.claude.com/docs/en/settings.md"),
+    "codex": ("https://developers.openai.com/codex/cli/reference.md",
+              "https://developers.openai.com/codex/hooks.md"),
+    "ghostty": ("https://ghostty.org/docs/config",
+                "https://ghostty.org/docs/config/reference"),
+}
+CLAP_SOURCES = {
+    "codex": ("https://raw.githubusercontent.com/openai/codex/rust-v0.149.1/codex-rs/cli/src/main.rs",
+              "rust-v0.149.1"),
+}
+SHELL_EXPANSION = re.compile(r"""'[^']*'|\\.|\$\{([A-Za-z_]\w*)\}|\$([A-Za-z_]\w*)""")
+NEGATED_PATH = re.compile(
+    r"""\b(?:never\s+(?:reads?|writes?|uses?|opens?)(?:\s+or\s+(?:reads?|writes?|uses?|opens?))?"""
+    r"""|not\s+(?:an?\s+)?(?:fixed|hard-coded))\s*[`"']?$""", re.I
+)
+
+
 def digest_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
@@ -156,6 +178,7 @@ class Package:
         self.files = set()
         self.links = {}
         self.programs = {}
+        self.native = {}
         with path.open("rb") as stream:
             self.sha256 = hashlib.file_digest(stream, "sha256").hexdigest()
         # Read members in a fresh anonymous file. Reading tar members directly
@@ -186,14 +209,15 @@ class Package:
                         if member.mode & 0o111:
                             # Native CLI help is embedded in printable strings
                             # in the delivered executable, and can be read offline.
-                            if not content:
+                            if data.startswith(b"\x7fELF"):
                                 strings = "\n".join(
                                     part.decode("ascii") for part in re.findall(rb"[ -~\t\n]{4,}", data)
                                 )
+                                self.native[name] = strings
+                                self.covered_paths[name] = file_sha256
                                 content = usage_text(strings)
                                 if content:
                                     self.texts[name + " (embedded help)"] = content
-                                    self.covered_paths[name] = file_sha256
                             self.programs[name] = content
         metadata = defaultdict(list)
         for line in self.texts[".PKGINFO"].splitlines():
@@ -278,6 +302,62 @@ def arch_inventory(dependencies: frozenset):
         for path in sorted(files):
             paths.setdefault(path.rstrip("/"), name)
     return paths, evidence, versions
+
+
+@cache
+def arch_command_provider(member):
+    packages, _, _ = arch_index()
+    return next((name for name in sorted(packages) if member in packages[name][2]), None)
+
+
+def native_path(value, program, strings):
+    """Match a literal path or the components of a program's standard lookup path."""
+    for root, marker in (
+        ("$XDG_RUNTIME_DIR", "XDG_RUNTIME_DIR"),
+        ("~/.local/state", ".local"),
+        ("~/.config", "XDG_CONFIG_HOME"),
+        ("/etc/xdg", "/etc/xdg"),
+    ):
+        if not value.startswith(root + "/") or marker not in strings:
+            continue
+        relative = value.removeprefix(root + "/")
+        directory, _, leaf = relative.rpartition("/")
+        if leaf.startswith("$"):
+            if leaf[1:] in strings and directory + "/config" in strings:
+                return True
+        elif relative in strings or relative.replace("/", "") in strings:
+            return True
+        elif root == "~/.local/state" and directory == posixpath.basename(program) and leaf in strings:
+            return True
+    return False
+
+
+def shell_text(lines):
+    """Expand literal assignments inside shell examples without running them."""
+    variables = {}
+    expanded_lines = {}
+    shell = False
+    for number, line in enumerate(lines):
+        marker = re.match(r"^\s*(`{3,}|~{3,})\s*([\w+-]*)", line)
+        if marker:
+            shell = not shell and marker[2] in SHELL
+            variables.clear()
+            continue
+        if not shell:
+            continue
+        expanded = SHELL_EXPANSION.sub(lambda match: variables.get(match[1] or match[2], match[0]), line)
+        match = re.fullmatch(r"""\s*([A-Za-z_]\w*)=(?:"([^"]+)"|'([^']+)'|([^\s;]+))\s*""", expanded)
+        if match:
+            key, *values = match.groups()
+            value = next(value for value in values if value is not None)
+            variables.pop(key, None)
+            if "$" not in value and "`" not in value:
+                variables[key] = value
+            if value.startswith(("https://", "http://")):
+                expanded_lines[number] = (expanded, value)
+        elif expanded != line:
+            expanded_lines[number] = (expanded, None)
+    return expanded_lines
 
 
 @cache
@@ -403,6 +483,8 @@ def path_words(line: str):
     line = re.sub(r"""(['"])(\$(?:\{(?:HOME|XDG_\w+)(?::-[^}]+)?\}|(?:HOME|XDG_\w+)))\1(?=/)""", r"\2", URL.sub("", line))
     line = re.sub(r"""<[^<>]+>/[^\s`'"]+""", "", line)
     line = line.replace(r"\-", "-").replace(r"\&", "")
+    if re.match(r"\s*(?:export\s+)?PATH=", line):
+        line = line.replace(":", " ")
     for match in PATH.finditer(line):
         value = installed_path(match[0])
         # Slash-delimited sed expressions, man macros and slash commands
@@ -452,6 +534,7 @@ class ReferenceCheck:
             posixpath.basename(name): name for name in sorted(programs.keys() | links.keys())
             if name.startswith(("usr/bin/", "bin/", "usr/lib/scottland/libexec/"))
         }
+        native = {file: strings for item in relevant for file, strings in item.native.items()}
         sources = {
             name: source for item in relevant for name, source in item.texts.items()
             if name in item.programs or name == ".INSTALL"
@@ -568,12 +651,26 @@ class ReferenceCheck:
             if value in HOME_ROOTS.values():
                 public(XDG)
                 return
-            if value == "~/.config/wofi/config":
-                if b"$XDG_CONFIG_HOME/wofi/config" in public("https://man.archlinux.org/man/wofi.1.en.txt"):
-                    return
-            if value.startswith("~/.cache/") and re.match(r"\s*watch\s*=", line):
-                if any('expanduser(config.get("watch"' in source for source in sources.values()):
-                    return
+            if value.startswith("~/"):
+                folder = value.split("/", 2)[1]
+                vendor = folder.removeprefix(".")
+                if folder.startswith(".") and vendor in VENDOR_DOCS:
+                    if any(value in public(doc).decode() for doc in reversed(VENDOR_DOCS[vendor])):
+                        return
+                config = re.fullmatch(r"~/.config/([\w.-]+)/(.+)", value)
+                if config and "usr/bin/" + config[1] in arch(config[1]):
+                    manual = f"https://man.archlinux.org/man/{config[1]}.1.en.txt"
+                    if ("$XDG_CONFIG_HOME/" + "/".join(config.groups())).encode() in public(manual):
+                        return
+                # A value chosen by the caller resolves through the shipped
+                # config reader for that key, if it accepts a home-relative path.
+                if setting := re.match(r"\s*([\w.-]+)\s*=", line):
+                    reader = re.compile(r"""expanduser\(\w+\.get\(['"]""" +
+                                        re.escape(setting[1]) + r"""['"]""")
+                    if any(reader.search(source) for source in sources.values()):
+                        return
+            if any(native_path(value, program, strings) for program, strings in native.items()):
+                return
             if value.startswith(runtime_roots):
                 if any(source != file or implementation for source in runtime_paths.get(value, ())):
                     return
@@ -582,12 +679,6 @@ class ReferenceCheck:
                        and (parent in source or parent in runtime_paths)
                        for source in sources.values()):
                     return
-                if package and package.name == "agentd-attention" and value == "$XDG_RUNTIME_DIR/attention/attention.sock":
-                    version = package.version.rsplit("-", 1)[0]
-                    source = f"https://raw.githubusercontent.com/clickety-clacks/agentd/v{version}/src/attention.rs"
-                    code = public(source, "v" + version).decode()
-                    if 'env::var_os("XDG_RUNTIME_DIR")' in code and 'runtime_dir.join("attention").join("attention.sock")' in code:
-                        return
                 if any(candidate.startswith(value + "/") for candidate in runtime_paths):
                     return
                 if any(candidate.removesuffix("/*") == value for candidate in runtime_paths):
@@ -629,17 +720,31 @@ class ReferenceCheck:
                     if unquote(fragment) not in markdown_anchors(source):
                         raise ValueError("fragment is absent from the packaged document")
                 return
-            elif "/" not in value and any(posixpath.basename(candidate) == value
-                                           for candidate in files | runtime_paths.keys()):
-                return
-            elif package and package.project == "https://github.com/clickety-clacks/agentd":
+            elif "/" not in value:
+                folder = posixpath.dirname(file)
+                examples = f"{folder}/examples/"
+                if any(candidate.startswith(examples) and posixpath.basename(candidate) == value
+                       for candidate in files):
+                    return
+                if any(posixpath.basename(candidate) == value for candidate in runtime_paths):
+                    return
+            if not value.startswith(("/", "~/", "$")) and package and re.fullmatch(
+                r"https://github\.com/[\w.-]+/[\w.-]+", package.project,
+            ):
+                repo = urlsplit(package.project).path
                 version = package.version.rsplit("-", 1)[0]
                 tag = "v" + version
-                asset = f"agentd-{version}-x86_64-unknown-linux-gnu"
-                data = public(f"{package.project}/releases/download/{tag}/{asset}.tar.gz", tag)
-                with tarfile.open(fileobj=io.BytesIO(data)) as archive:
-                    if f"{asset}/{value}" in archive.getnames():
-                        return
+                try:
+                    release = json.loads(public(f"https://api.github.com/repos{repo}/releases/tags/{tag}", tag))
+                except (OSError, ValueError):
+                    release = {}
+                for asset in release.get("assets", ()):
+                    if not asset["name"].endswith((".tar.gz", ".tgz", ".tar.xz")):
+                        continue
+                    data = public(asset["browser_download_url"], tag)
+                    with tarfile.open(fileobj=io.BytesIO(data)) as archive:
+                        if any(value in {member, member.partition("/")[2]} for member in archive.getnames()):
+                            return
             raise ValueError("path is absent from the package and its public runtime")
 
         def command(file, executable, arguments):
@@ -677,8 +782,13 @@ class ReferenceCheck:
                 surface += "\n" + "\n".join(re.findall(
                     r"""(?:^\s*[-\w|]+\)|["']--?[\w-]+["']\s*(?::|,|\)|\]|in\b)|"""
                     r"""\b(?:command|cmd|args?\[0\])\s*==\s*["'][\w-]+["'])""", script, re.M))
-                if name == "scottland-reload" and 'exec "$exe" "$@" -- "$0"' in script:
-                    surface += programs.get("usr/lib/scottland/libexec/scottland-exec", "")
+                forward = re.search(r'exec "\$(\w+)" "\$@" -- "\$0"', script)
+                if forward:
+                    candidates = re.search(r"\bfor " + forward[1] + r" in ([^;\n]+)", script)
+                    if candidates:
+                        for candidate in shlex.split(candidates[1]):
+                            if candidate.startswith("/"):
+                                surface += programs.get(normalize(candidate), "")
                 sub = re.match(r"\s+([a-z][\w-]*)\b", arguments)
                 subcommands = set(re.findall(
                     r"""\b(?:command|cmd|args?\[0\])\s*==\s*["']([\w-]+)["']|"""
@@ -721,21 +831,65 @@ class ReferenceCheck:
                 if name != "omarchy" and member in tree:
                     check_flags(name, arguments, tree[member])
                     return
+            if name in VENDOR_DOCS and not executable.startswith("/"):
+                documents = VENDOR_DOCS[name]
+                help_text = public(documents[0]).decode()
+                words = arguments.split()
+                if words and not words[0].startswith("-"):
+                    if not re.search(r"\b" + re.escape(name + " " + words[0]) + r"\b", help_text):
+                        raise ValueError("command is absent from the public CLI reference")
+                options = set(FLAG.findall(help_text))
+                requested = flags(arguments)
+                if "--version" in requested - options and name in CLAP_SOURCES:
+                    source, version = CLAP_SOURCES[name]
+                    launcher = public(source, version).decode()
+                    if re.search(r"#\[(?:clap|command)\([^]]*\bversion\s*[,)]", launcher, re.S):
+                        options.add("--version")
+                # The usage guide can establish that all config keys are
+                # CLI options. Require the key's anchor in that reference.
+                if requested - options and "valid CLI flag" in help_text:
+                    settings = Anchors(public(documents[1]).decode()).ids
+                    options.update("--" + item for item in settings if item)
+                check_flags(name, arguments, " ".join(sorted(options)))
+                return
             binary = normalize(executable) if executable.startswith("/") else "usr/bin/" + name
-            if binary in arch() or not executable.startswith("/") and arch(name).get(binary) == name:
-                if name == "ghostty" and flags(arguments):
-                    reference = "https://ghostty.org/docs/config/reference"
-                    public("https://ghostty.org/docs/config")
-                    settings = Anchors(public(reference).decode()).ids
-                    if all(option.removeprefix("--") in settings for option in flags(arguments)):
-                        return
+            provider = arch().get(binary)
+            if not provider and not executable.startswith("/"):
+                provider = arch_command_provider(binary)
+                if provider:
+                    arch(provider)
+            if provider:
                 if flags(arguments):
                     section = 8 if name == "pacman" else 1
                     manual_name = "bash" if name == "sh" else name
-                    manual = f"https://man.archlinux.org/man/{manual_name}.{section}.en.txt"
-                    check_flags(name, arguments, self.get(manual).decode())
-                    public(manual)
+                    words = arguments.split()
+                    if words and re.fullmatch(r"[a-z][\w-]*", words[0]):
+                        try:
+                            manual = public(f"https://man.archlinux.org/man/{manual_name}-{words[0]}.{section}.en.txt")
+                        except OSError:
+                            manual = None
+                        if manual is not None:
+                            check_flags(name, arguments, manual.decode())
+                            return
+                    manual = public(f"https://man.archlinux.org/man/{manual_name}.{section}.en.txt")
+                    check_flags(name, arguments, manual.decode())
                 return
+            if not executable.startswith("/") and not flags(arguments):
+                for dependency in sorted(dependencies - context["dependency_versions"].keys()):
+                    if not re.fullmatch(r"[\w.+-]+", dependency):
+                        continue
+                    recipe = f"https://aur.archlinux.org/cgit/aur.git/plain/PKGBUILD?h={dependency}"
+                    try:
+                        code = self.get(recipe).decode()
+                    except (OSError, UnicodeError):
+                        continue
+                    installed_binary = r"""\$\{?pkgdir\}?/usr/bin/""" + re.escape(name) + r"""(?=['"\s]|$)"""
+                    if re.search(installed_binary, re.sub(r"^\s*#.*$", "", code, flags=re.M)):
+                        version = re.search(r"^pkgver=([\w.+-]+)\npkgrel=([\w.+-]+)", code, re.M)
+                        if version:
+                            context["dependency_versions"][dependency] = "-".join(version.groups())
+                            public(recipe)
+                            return
             raise ValueError("command is absent from the package and its public runtime")
 
         def url(value):
@@ -775,6 +929,7 @@ class ReferenceCheck:
 
         for file, content in sorted(texts.items()):
             lines = content.splitlines()
+            expansions = shell_text(lines)
             in_doctype = False
             for number, line in enumerate(lines, 1):
                 declaration = in_doctype or line.lstrip().startswith("<!DOCTYPE")
@@ -782,8 +937,11 @@ class ReferenceCheck:
                 matches = list(RECORD.finditer(line))
                 for match in matches:
                     check(match[0], number, file, lambda: unknown("internal record identifier"))
-                for match in URL.finditer(line):
+                url_line, assigned_url = expansions.get(number - 1, (line, None))
+                for match in URL.finditer(url_line):
                     value = match[0].rstrip(".,;:")
+                    if assigned_url and any(assigned_url + "/" in expanded for expanded, _ in expansions.values()):
+                        continue
                     if declaration or re.search(
                         r'(?:xmlns(?::[\w-]+)?|xsi:schemaLocation)=["\']$', line[:match.start()]
                     ):
@@ -848,6 +1006,9 @@ class ReferenceCheck:
                 for value in sorted(values):
                     if value.endswith(("/{sys.argv", "/$")):
                         continue  # Interpolated process ID in shell/Python snippets.
+                    mentions = tuple(re.finditer(re.escape(value), line))
+                    if mentions and all(NEGATED_PATH.search(line[:match.start()]) for match in mentions):
+                        continue
                     check(value, number, file, lambda: path(file, value, implementation=source and not comment, line=line))
             if file == ".PKGINFO":
                 continue

@@ -47,6 +47,9 @@ class PublishReleaseTests(unittest.TestCase):
         ))
         arch.start()
         self.addCleanup(arch.stop)
+        registry = patch.object(customer_boundary, "arch_command_provider", return_value=None)
+        registry.start()
+        self.addCleanup(registry.stop)
         network = patch.object(customer_boundary, "fetch", side_effect=self.anonymous_public_fixture)
         network.start()
         self.addCleanup(network.stop)
@@ -136,7 +139,7 @@ class PublishReleaseTests(unittest.TestCase):
             with tempfile.TemporaryFile() as raw:
                 with tarfile.open(fileobj=raw, mode="w") as archive:
                     for path, (content, mode) in files.items():
-                        data = content.encode()
+                        data = content.encode() if isinstance(content, str) else content
                         member = tarfile.TarInfo(path)
                         member.size = len(data)
                         member.mode = mode
@@ -379,6 +382,75 @@ class PublishReleaseTests(unittest.TestCase):
             "README.md", "make dev-install", "make dev-uninstall", "make plugin", "make test-hooks",
             "tests/headless.sh", "tests/reload-rehearsal-test.sh",
         )} | {(config, dead_url)})
+
+    def test_signed_companion_resolves_runtime_and_public_integrations(self):
+        doc = "usr/share/doc/companion/guide.md"
+        readme = (
+            "It writes `$XDG_RUNTIME_DIR/native.sock` and "
+            "`~/.local/state/fixture-runtime/names.json`.\n"
+            "Read `~/.claude/settings.json` and run `claude --resume`.\n"
+            "It never reads or writes `config.toml`.\n"
+            "```sh\n"
+            "ver=1.2.3\n"
+            'base="https://github.com/clickety-clacks/scottland/releases/download/v${ver}"\n'
+            'curl -fsSL "$base/archive.tar.gz"\n'
+            'export PATH="$HOME/.local/bin:$PATH"\n'
+            "cargo build --locked\n"
+            "widget-extra\n"
+            "```\n"
+        )
+        runtime = b"\x7fELF\0XDG_RUNTIME_DIRnative.sock\0.localnames.json\0"
+
+        def public_get(url):
+            responses = {
+                "https://code.claude.com/docs/en/cli-reference.md": b"Usage: claude --resume",
+                "https://code.claude.com/docs/en/settings.md": b"User settings: ~/.claude/settings.json",
+                "https://github.com/clickety-clacks/scottland/releases/download/v1.2.3/archive.tar.gz": b"asset",
+                "https://specifications.freedesktop.org/basedir-spec/latest/": b"XDG user directories",
+                "https://man.archlinux.org/man/cargo-build.1.en.txt": b"Usage: cargo build --locked",
+                "https://aur.archlinux.org/cgit/aur.git/plain/PKGBUILD?h=widget-extras-bin": (
+                    b'pkgver=1.2.3\npkgrel=1\npackage() { install widget-extra "$pkgdir/usr/bin/widget-extra"; }'
+                ),
+                "https://man.archlinux.org/man/curl.1.en.txt": b"Usage: curl -f -s -S -L",
+            }
+            return responses[url] if url in responses else self.anonymous_public_fixture(url)
+
+        def archive_index(dependencies):
+            files = {"usr/bin/sh": "bash", "usr/bin/du": "coreutils", "usr/bin/python3": "python",
+                     "usr/bin/curl": "curl"}
+            versions = {"bash": "5.2", "coreutils": "9.0", "python": "3.13", "curl": "8.16"}
+            if "rust" in dependencies:
+                files["usr/bin/cargo"] = "rust"
+                versions["rust"] = "1.90"
+            return files, {}, versions
+
+        for extra, reference in (("", None), ("Read `$XDG_RUNTIME_DIR/unknown.sock`.\n", "unknown.sock")):
+            with self.subTest(reference=reference):
+                self.build_packages("companion", {
+                    ".PKGINFO": ("pkgname = companion\npkgver = 0.4.16-1\n"
+                                 "optdepend = widget-extras-bin: optional tool\n", 0o644),
+                    "usr/bin/fixture-runtime": (runtime, 0o755),
+                    doc: (readme + extra, 0o644),
+                })
+                self.write_report()
+                with patch.object(publisher, "gh", side_effect=self.fake_github) as gh, \
+                     patch.object(customer_boundary, "fetch", side_effect=public_get), \
+                     patch.object(customer_boundary, "arch_inventory", side_effect=archive_index), \
+                     patch.object(customer_boundary, "arch_command_provider",
+                                  side_effect=lambda member: "rust" if member == "usr/bin/cargo" else None):
+                    if reference:
+                        with self.assertRaisesRegex(ValueError, reference):
+                            publisher.publish("v0.4.16", self.root, self.report)
+                        self.assertFalse(any(call.args[:2] == ("release", "edit") for call in gh.mock_calls))
+                    else:
+                        publisher.publish("v0.4.16", self.root, self.report)
+                receipt = json.loads((self.root / "CHECK-A.json").read_text())
+                companion = next(row for row in receipt["archives"].values() if row["package"] == "companion")
+                self.assertEqual([finding["reference"] for finding in companion["findings"]],
+                                 ["$XDG_RUNTIME_DIR/" + reference] if reference else [])
+                versions = companion["resolution_context"]["dependency_versions"]
+                self.assertEqual(versions["rust"], "1.90")
+                self.assertEqual(versions["widget-extras-bin"], "1.2.3-1")
 
     def test_release_body_failure_keeps_matching_signed_draft_private(self):
         self.write_report()
