@@ -365,6 +365,55 @@ class PublishReleaseTests(unittest.TestCase):
                     self.assertIn(reference, str(error.exception))
                     self.assertFalse(any(call.args[:2] == ("release", "edit") for call in gh.mock_calls))
 
+    def test_bare_machine_names_keep_signed_draft_private(self):
+        # Synthetic name only; its digest stands in for the shared inventory.
+        name = "quorbiflex"
+        # Check A sees customer text in plain shipped docs, shipped agent
+        # skills and the release notes of the draft.
+        locations = (
+            ("companion", "usr/share/doc/companion/setup.txt"),
+            ("scottland", "usr/share/scottland/skills/handoff/SKILL.md"),
+            (None, "release body"),
+        )
+        cases = (
+            ("bare name", f"Bring this guide to {name}.", name, False),
+            ("mixed case", f"Bring this guide to {name.title()}.", name.title(), False),
+            ("markdown emphasis", f"Open the **{name.upper()}** console.", name.upper(), False),
+            ("digit separator", f"Bring this guide to {name}2.", name, False),
+            ("underscore separator", f"Bring this guide to {name}_backup.", name, False),
+            ("substring", f"Review the pre{name} notes.", f"pre{name}", True),
+            ("ordinary prose", "Bring this guide to the workshop.", "workshop", True),
+        )
+        digest = hashlib.sha256(name.encode()).hexdigest()
+        default_body = self.body
+        with patch.object(customer_boundary, "PRIVATE_MACHINE_NAME_DIGESTS", {digest}):
+            for package, file in locations:
+                for case, text, reference, valid in cases:
+                    with self.subTest(file=file, case=case):
+                        if package:
+                            self.body = default_body
+                            self.build_packages(package, {file: (text + "\n", 0o644)})
+                        else:
+                            self.body = text
+                            self.build_packages()
+                        self.write_report()
+                        with patch.object(publisher, "gh", side_effect=self.fake_github) as gh:
+                            if valid:
+                                publisher.publish("v0.4.16", self.root, self.report)
+                            else:
+                                with self.assertRaisesRegex(ValueError, "Check A failed") as error:
+                                    publisher.publish("v0.4.16", self.root, self.report)
+                                self.assertIn(f"{file}:1:", str(error.exception))
+                            self.assertEqual(any(call.args[:2] == ("release", "edit") for call in gh.mock_calls), valid)
+                        receipt = json.loads((self.root / "CHECK-A.json").read_text())
+                        sections = [*receipt["archives"].values(), receipt["release_body"]]
+                        findings = [finding for section in sections for finding in section["findings"]]
+                        self.assertEqual(findings, [] if valid else [{
+                            "file": file, "line": 1, "reference": reference,
+                            "reason": "internal machine name in customer text",
+                        }])
+                        self.assertEqual(receipt["status"], "pass" if valid else "fail")
+
     def test_helper_usage_resolves_only_when_the_program_is_shipped(self):
         helper = "usr/lib/companion/refresh_fixture.py"
         for name in ("refresh-fixture", "missing-refresh-fixture"):
