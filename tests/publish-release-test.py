@@ -390,6 +390,7 @@ class PublishReleaseTests(unittest.TestCase):
         readme = (
             "It writes `$XDG_RUNTIME_DIR/native.sock` and "
             "`~/.local/state/fixture-runtime/names.json`.\n"
+            "Settings live in `~/.config/fixture-runtime/config.toml`.\n"
             "Read `~/.claude/settings.json` and run `claude --resume`.\n"
             "It never reads or writes `config.toml`.\n"
             "The optional package carries `fixture-companion.service`.\n"
@@ -402,7 +403,8 @@ class PublishReleaseTests(unittest.TestCase):
             "widget-extra\n"
             "```\n"
         )
-        runtime = b"\x7fELF\0XDG_RUNTIME_DIRnative.sock\0.localnames.json\0A message with a word n in it\0"
+        runtime = (b"\x7fELF\0XDG_RUNTIME_DIRnative.sock\0.localnames.json\0A message with a word n in it\0"
+                   b"$XDG_CONFIG_HOME/fixture-runtime/config.toml\0")
         source = b'root.join("native.sock"); root.join("fixture-runtime").join("names.json");'
         source_archive = io.BytesIO()
         with tarfile.open(fileobj=source_archive, mode="w:gz") as archive:
@@ -445,6 +447,7 @@ class PublishReleaseTests(unittest.TestCase):
             ("Read `$XDG_RUNTIME_DIR/a`.\n", "$XDG_RUNTIME_DIR/a"),
             ("Read `~/.local/state/fixture-runtime/n`.\n", "~/.local/state/fixture-runtime/n"),
             ("Read `~/.local/state/fixture-runtime/names.js`.\n", "~/.local/state/fixture-runtime/names.js"),
+            ("Read `~/.config/fixture-runtime/config.to`.\n", "~/.config/fixture-runtime/config.to"),
             (f"It never reads `{private_home}`.\n", private_home),
             ("```sh\nclaude fixture-ops\n```\n", "claude fixture-ops"),
             ("```sh\nfixture-ops\n```\n", "fixture-ops"),
