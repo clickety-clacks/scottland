@@ -34,7 +34,7 @@ RELATIVE_FILE = re.compile(r"(?:[\w.-]+/)*[\w.-]+\.(?:md|rst|ini|toml|ya?ml|conf
 PROC = re.compile(r"/proc/(?:self|thread-self|[0-9]+|%[ds]|\{[^}]+\})/(?:stat|cmdline|comm|environ|cgroup|fd(?:/[0-9]+)?|net(?:/%s)?)$")
 
 PATH = re.compile(
-    r"""(?<![\w/:.$}-])(?:~\/|\.{1,2}/|/(?!/)|\$(?:\{(?:HOME|XDG_\w+)(?::-[^}]+)?\}|(?:HOME|XDG_\w+))/)"""
+    r"""(?:(?<![\w/:.$}-])(?:~\/|\.{1,2}/|/(?!/))|\$(?:\{(?:HOME|XDG_\w+)(?::-[^}]+)?\}|(?:HOME|XDG_\w+))/)"""
     r"""[\w./@%+*?{}$~:-]+"""
 )
 LOGIN = re.compile(r"(?:^|[/.\-_])(?:login|sign[_-]?in|oauth2?|sso)(?:$|[/.\-_])", re.I)
@@ -448,14 +448,20 @@ class ReferenceCheck:
         runtime_paths = defaultdict(set)
         runtime_roots = ("~/", "$XDG_RUNTIME_DIR/", "/run/", "/var/lib/", "/var/cache/", "/var/log/")
         for name, source in sources.items():
+            variables = {}
             for line in source.splitlines():
                 if line.lstrip().startswith(("#", "//")):
                     continue
+                assignment = re.match(r"\s*(?:local )?([A-Za-z_]\w*)=", line)
+                if assignment:
+                    variables.pop(assignment[1], None)
+                line = re.sub(r"\$\{([A-Za-z_]\w*)\}|\$([A-Za-z_]\w*)",
+                              lambda match: variables.get(match[1] or match[2], match[0]), line)
                 for value in path_words(line):
                     if value.startswith(runtime_roots):
-                        runtime_paths[value].add(name)
-                    # Shell expressions for XDG directories are normalized
-                    # by path_words before they become runtime evidence.
+                        runtime_paths[value.rstrip("}")].add(name)
+                        if assignment:
+                            variables[assignment[1]] = value.rstrip("}")
         report = {
             "files_read": sorted(texts),
             "package_dependencies": {item.filename: item.sha256 for item in relevant if item is not package},
@@ -529,6 +535,13 @@ class ReferenceCheck:
                     return
             if value.startswith(("/", "~/", "$")):
                 if value.startswith(("~/", "$XDG_RUNTIME_DIR/")):
+                    for prefix, root, proof in (
+                        ("~/.config/systemd/user", "usr/lib/systemd/user", "https://man.archlinux.org/man/systemd.unit.5.en"),
+                        ("~/.local/bin", "usr/bin", XDG),
+                    ):
+                        if value == prefix or value.startswith(prefix + "/") and installed(root + value.removeprefix(prefix)):
+                            public(proof)
+                            return
                     for tree in omarchy():
                         for prefix, root in (("~/.local/share/omarchy/", ""), ("~/.config/", "config/")):
                             if value.startswith(prefix):
@@ -565,15 +578,16 @@ class ReferenceCheck:
                     return
             raise ValueError("path is absent from the package and its public runtime")
 
-        def command(name, arguments):
-            if name in BUILTINS:
+        def command(executable, arguments):
+            name = posixpath.basename(executable)
+            if name in BUILTINS and not executable.startswith("/"):
                 if flags(arguments):
                     manual = "https://man.archlinux.org/man/bash.1.en.txt"
                     check_flags(name, arguments, self.get(manual).decode())
                     public(manual)
                 return
-            if name in commands:
-                member = installed(commands[name])
+            member = installed(executable) if executable.startswith("/") else installed(commands[name]) if name in commands else None
+            if name in commands or member in programs:
                 if member not in programs:
                     raise ValueError("packaged command target does not resolve")
                 script = programs[member]
@@ -588,7 +602,7 @@ class ReferenceCheck:
                 sub = re.match(r"\s+([a-z][\w-]*)\b", arguments)
                 subcommands = set(re.findall(
                     r"""\b(?:command|cmd|args?\[0\])\s*==\s*["']([\w-]+)["']|"""
-                    r"""\.add_parser\(["']([\w-]+)["']""", surface))
+                    r"""\.add_parser\(["']([\w-]+)["']""", script))
                 choices = {option for pair in subcommands for option in pair if option}
                 if sub and choices and sub[1] not in choices:
                     raise ValueError(f"subcommand {sub[1]} is absent from packaged command dispatch")
@@ -624,7 +638,7 @@ class ReferenceCheck:
                 if name != "omarchy" and member in tree:
                     check_flags(name, arguments, tree[member])
                     return
-            if "usr/bin/" + name in arch():
+            if "usr/bin/" + name in arch() or (executable.startswith("/") and normalize(executable) in arch()):
                 if flags(arguments):
                     section = 8 if name == "pacman" else 1
                     manual_name = "bash" if name == "sh" else name
@@ -751,7 +765,7 @@ class ReferenceCheck:
                     continue
                 if executable.startswith("/"):
                     check(executable, number, file, lambda: path(file, executable))
-                check((executable + arguments).rstrip(), number, file, lambda: command(name, arguments))
+                check((executable + arguments).rstrip(), number, file, lambda: command(executable, arguments))
         report["findings"].sort(key=lambda row: (row["file"], row["line"], row["reference"], row["reason"]))
         report["status"] = "fail" if report["findings"] else "pass"
         return report
