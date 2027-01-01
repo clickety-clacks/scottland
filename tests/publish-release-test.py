@@ -110,11 +110,13 @@ class PublishReleaseTests(unittest.TestCase):
                     "usr/lib/scottland/libexec/scottland-omarchy-fixture": (
                         '#!/usr/bin/python3\n'
                         'settings = str(Path(os.environ.get("XDG_CONFIG_HOME", Path.home()/".config"))'
-                        '/"scottland/fixture.ini")\n', 0o755,
+                        '/"scottland/fixture.ini")\n'
+                        'PACKAGE_DIRS = ["/usr/share/scottland/widgets"]\n', 0o755,
                     ),
                     "usr/share/scottland/skills/scottland-omarchy/SKILL.md": (
                         "The adapter reads `~/.config/scottland/fixture.ini`.\n"
-                        "Use `$XDG_RUNTIME_DIR/scottland/wayfire.ini`.\n", 0o644,
+                        "Use `$XDG_RUNTIME_DIR/scottland/wayfire.ini`.\n"
+                        "Widget packages may place files in `/usr/share/scottland/widgets`.\n", 0o644,
                     ),
                     "usr/share/polkit-1/actions/org.fixture.policy": (
                         "<!DOCTYPE policyconfig PUBLIC \"-//Example//EN\"\n"

@@ -469,7 +469,7 @@ class ReferenceCheck:
                 ):
                     if root in HOME_ROOTS:
                         runtime_paths[HOME_ROOTS[root] + "/" + suffix].add(name)
-                assignment = re.match(r"\s*(?:local )?([A-Za-z_]\w*)=", line)
+                assignment = re.match(r"\s*(?:local )?([A-Za-z_]\w*)\s*=", line)
                 if assignment:
                     variables.pop(assignment[1], None)
                     if assignment[1].endswith("_DIRS"):
