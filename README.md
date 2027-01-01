@@ -381,6 +381,32 @@ The probe runs headless and sandboxed (own D-Bus, sandbox HOME, service commands
 Wayfire plugins only load into the Wayfire version they were built against, so rebuild after
 Wayfire updates.
 
+A development install selects a committed snapshot from this checkout; it is not an ordinary
+package upgrade, and a valid development plugin takes precedence over the packaged one.
+`make dev-uninstall` removes the development selection and linked commands, and also removes
+`~/.config/scottland/scottland.ini`: preserve personal configuration first, then verify the
+packaged plugin in a fresh login. It does not uninstall packages.
+
+### Rehearsing a reload
+
+Before reloading anyone's live session, rehearse that exact reload headless on a test machine,
+never the user's daily machine. Use two source checkouts there, both built (`make plugin`,
+`make test-hooks`): OLD at the commit the live session runs, NEW at the build you want to load.
+Give both as absolute paths:
+
+```bash
+OLD=/absolute/path/to/old-checkout
+NEW=/absolute/path/to/new-checkout
+cd "$NEW"
+SCOTTLAND_HEADLESS_DIR="$OLD/build/hl-rehearsal" tests/reload-rehearsal-test.sh "$OLD"
+```
+
+It starts a headless session on OLD's build, opens windows and widgets with real input, reloads it
+in place into NEW's plugin as `scottland-reload` does, checks that it survived, still renders and
+still takes input, then stops the session and removes what it created. For a change that touches
+something it doesn't exercise, do the same by hand with `tests/headless.sh` (`start`, `run`, `ipc`,
+`stop`), screenshots and real input.
+
 ## Repository layout
 
 | Path | Package | What |
