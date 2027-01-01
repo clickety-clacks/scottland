@@ -178,7 +178,7 @@ def publish(tag: str, bundle: Path, evidence: Path) -> None:
     )
     if release["isDraft"] is not True or release["isPrerelease"] != ("-rc" in tag):
         raise ValueError("stage the release as a draft with the correct prerelease status first")
-    package_assets = {asset["name"] for asset in release["assets"] if ".pkg.tar." in asset["name"]}
+    package_assets = {asset["name"] for asset in release["assets"] if ".pkg.tar." in asset["name"] and not asset["name"].endswith(".sig")}
     if not set(assets) <= package_assets:
         raise ValueError("the draft package assets differ from the tested manifest")
     assets.update(verified_companions(bundle, package_assets - assets.keys()))
@@ -196,13 +196,13 @@ def publish(tag: str, bundle: Path, evidence: Path) -> None:
         # the staged signed bundle. Scan the copies before editing the draft.
         body = release["body"]
         report = inspect(
-            [Path(directory) / name for name in assets], body, tag=tag,
+            [Path(directory) / name for name in assets], body, tag=tag, source_commit=final["sha"],
             assets={item["name"]: assets.get(item["name"]) for item in release["assets"]},
         )
         receipt = bundle / "CHECK-A.json"
         write_receipt(receipt, report)
         if report["status"] != "pass":
-            sections = {row["archive"]: row for row in report["archives"].values()}
+            sections = {row["filename"]: row for row in report["archives"].values()}
             sections["release"] = report["release_body"]
             findings = [
                 f"{name}: {row['file']}:{row['line']}: {row['reference']} ({row['reason']})"

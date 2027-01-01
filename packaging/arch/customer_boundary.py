@@ -20,7 +20,7 @@ from tempfile import TemporaryFile
 from urllib.parse import unquote, urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
-SCHEMA = "scottland.customer-references.v1"
+SCHEMA = "scottland.customer-references.v2"
 PROJECT = "https://github.com/clickety-clacks/scottland"
 RECORD = re.compile(r"\b(?:wi|asg|att|art|dr|s|w)_[0-9a-f]{8}(?:-[0-9a-f-]{27,})?\b", re.I)
 URL = re.compile(r"""https?://[^\s<>"'`\])\\]+""")
@@ -39,7 +39,7 @@ PATH = re.compile(
 )
 LOGIN = re.compile(r"(?:^|[/.\-_])(?:login|sign[_-]?in|oauth2?|sso)(?:$|[/.\-_])", re.I)
 FLAG = re.compile(r"(?<![\w-])(?:--[a-zA-Z][\w-]*|-[a-zA-Z]+)(?![\w-])")
-COMMAND = re.compile(r"^(?:(?:\$ |sudo\s+|exec\s+)|[A-Z_]+=[^\s]+\s+)*((?:/[\w.-]+)*/?[a-zA-Z][\w.-]*)(?=\s|$)(.*)$")
+COMMAND = re.compile(r"^(?:(?:\$ |sudo\s+|exec\s+)|[A-Z_]+=[^\s]+\s+)*((?:/?[\w.-]+/)*[a-zA-Z][\w.-]*|/[a-zA-Z][\w.-]*)(?=\s|$)(.*)$")
 SHELL = {"sh", "bash", "zsh", "fish", "shell", "console"}
 BUILTINS = frozenset((
     ":", ".", "alias", "break", "cd", "command", "continue", "declare", "echo", "eval",
@@ -61,7 +61,6 @@ HOME_ROOTS = {
     "XDG_DATA_HOME": "~/.local/share", "XDG_STATE_HOME": "~/.local/state",
     "XDG_RUNTIME_DIR": "$XDG_RUNTIME_DIR", "HOME": "~",
 }
-# Same public help pin used by surf-ace's customer reference checker.
 TB_TAG = "v0.1.18+8949"
 TB_COMMIT = "0172016efcdf098b3ae0760a1cd4ace53e36329a"
 TB_SHA = "a005d6ee8b65f5f721981c378e932b5cc402aad21eac238156d0404136ff70c1"
@@ -145,7 +144,7 @@ def text_bytes(data: bytes) -> str:
 
 def usage_text(text: str) -> str:
     return "\n".join(re.findall(
-        r"(?im)^.*\busage(?: failed)?:.*(?:\n[ \t]+[^\n]*)*|"
+        r"(?im)usage(?: failed)?:.*(?:\n[ \t]+[^\n]*)*|"
         r"(?m:^[ \t]*[\w.-]+\.add_(?:argument|parser)\([^\n]+)", text))
 
 
@@ -153,6 +152,7 @@ class Package:
     def __init__(self, path: Path):
         self.filename = path.name
         self.texts = {}
+        self.covered_paths = {}
         self.files = set()
         self.links = {}
         self.programs = {}
@@ -176,11 +176,13 @@ class Package:
                     elif member.isfile():
                         self.files.add(name)
                         data = archive.extractfile(member).read()
+                        file_sha256 = digest_bytes(data)
                         if data.startswith(b"\x1f\x8b"):
                             data = gzip.decompress(data)
                         content = text_bytes(data)
-                        if content:
+                        if content and name not in {".BUILDINFO", ".MTREE"}:
                             self.texts[name] = content
+                            self.covered_paths[name] = file_sha256
                         if member.mode & 0o111:
                             # Native CLI help is embedded in printable strings
                             # in the delivered executable, and can be read offline.
@@ -191,17 +193,24 @@ class Package:
                                 content = usage_text(strings)
                                 if content:
                                     self.texts[name + " (embedded help)"] = content
+                                    self.covered_paths[name] = file_sha256
                             self.programs[name] = content
         metadata = defaultdict(list)
         for line in self.texts[".PKGINFO"].splitlines():
             key, _, value = line.partition(" = ")
             metadata[key].append(value)
         self.name, = metadata["pkgname"]
-        self.version = metadata["pkgver"][0].rsplit("-", 1)[0]
-        url = next(iter(metadata["url"]), "") or (PROJECT if self.name.startswith("scottland") else "")
-        self.repository = url.removesuffix(".git") if re.fullmatch(
-            r"https://github\.com/[\w.-]+/[\w.-]+", url
-        ) else ""
+        self.version, = metadata["pkgver"]
+        self.project = next(iter(metadata["url"]), "").removesuffix(".git")
+        # Package-manager metadata is resolution input. The displayed project
+        # URL is the only customer reference from the metadata.
+        if self.project:
+            self.texts[".PKGINFO"] = "\n".join(
+                line if line.startswith("url = ") else "" for line in self.texts[".PKGINFO"].splitlines()
+            )
+        else:
+            del self.texts[".PKGINFO"]
+            del self.covered_paths[".PKGINFO"]
         self.wayfire = next((value.split("=", 1)[1] for value in metadata["depend"]
                              if value.startswith("wayfire=")), "")
         # The install hook activates the delivered base tool set, with no
@@ -246,7 +255,7 @@ def arch_index():
             desc = {key: value.splitlines() for key, value in
                     re.findall(r"^%([A-Z]+)%\n(.*?)(?:\n\n|\Z)", entry["desc"], re.M | re.S)}
             name = desc["NAME"][0]
-            packages[name] = (desc.get("DEPENDS", []), set(entry["files"].splitlines()[1:]))
+            packages[name] = (desc["VERSION"][0], desc.get("DEPENDS", []), set(entry["files"].splitlines()[1:]))
             for alias in desc.get("PROVIDES", []):
                 providers.setdefault(re.split(r"[<>=]", alias)[0], name)
     return packages, providers, evidence
@@ -256,19 +265,19 @@ def arch_index():
 def arch_inventory(dependencies: frozenset):
     packages, providers, evidence = arch_index()
     remaining = sorted(dependencies | {"base"})
-    visited = set()
+    versions = {}
     paths = {}
     while remaining:
         dependency = remaining.pop()
         name = dependency if dependency in packages else providers.get(dependency)
-        if not name or name in visited:
+        if not name or name in versions:
             continue
-        visited.add(name)
-        depends, files = packages[name]
+        version, depends, files = packages[name]
+        versions[name] = version
         remaining.extend(re.split(r"[<>=]", item)[0] for item in depends)
         for path in sorted(files):
             paths.setdefault(path.rstrip("/"), name)
-    return paths, evidence
+    return paths, evidence, versions
 
 
 @cache
@@ -391,7 +400,9 @@ def code_lines(file: str, content: str):
 
 
 def path_words(line: str):
-    line = URL.sub("", line).replace(r"\-", "-").replace(r"\&", "")
+    line = re.sub(r"""(['"])(\$(?:\{(?:HOME|XDG_\w+)(?::-[^}]+)?\}|(?:HOME|XDG_\w+)))\1(?=/)""", r"\2", URL.sub("", line))
+    line = re.sub(r"""<[^<>]+>/[^\s`'"]+""", "", line)
+    line = line.replace(r"\-", "-").replace(r"\&", "")
     for match in PATH.finditer(line):
         value = installed_path(match[0])
         # Slash-delimited sed expressions, man macros and slash commands
@@ -446,15 +457,24 @@ class ReferenceCheck:
             if name in item.programs or name == ".INSTALL"
         }
         runtime_paths = defaultdict(set)
+        search_directories = set()
         runtime_roots = ("~/", "$XDG_RUNTIME_DIR/", "/run/", "/var/lib/", "/var/cache/", "/var/log/")
         for name, source in sources.items():
             variables = {}
             for line in source.splitlines():
                 if line.lstrip().startswith(("#", "//")):
                     continue
+                for root, suffix in re.findall(
+                    r"""os\.environ\.get\(["'](XDG_\w+)["'][^\n]*\)\s*\)*\s*/\s*["']([^"']+)""", line,
+                ):
+                    if root in HOME_ROOTS:
+                        runtime_paths[HOME_ROOTS[root] + "/" + suffix].add(name)
                 assignment = re.match(r"\s*(?:local )?([A-Za-z_]\w*)=", line)
                 if assignment:
                     variables.pop(assignment[1], None)
+                    if assignment[1].endswith("_DIRS"):
+                        search_directories.update(value for value in path_words(line)
+                                                  if value.startswith("/usr/share/"))
                 line = re.sub(r"\$\{([A-Za-z_]\w*)\}|\$([A-Za-z_]\w*)",
                               lambda match: variables.get(match[1] or match[2], match[0]), line)
                 for value in path_words(line):
@@ -464,27 +484,47 @@ class ReferenceCheck:
                             variables[assignment[1]] = value.rstrip("}")
         report = {
             "files_read": sorted(texts),
-            "package_dependencies": {item.filename: item.sha256 for item in relevant if item is not package},
-            "public_evidence": {},
+            "resolution_context": {
+                "bundled_dependencies": {
+                    item.filename: {"version": item.version, "sha256": item.sha256}
+                    for item in relevant if item is not package
+                },
+                "dependency_versions": {},
+                "public_sources": {},
+            },
             "findings": [],
             "resolved": [],
         }
         seen_references = set()
+        context = report["resolution_context"]
 
-        def public(url):
-            if url not in report["public_evidence"]:
-                report["public_evidence"][url] = digest_bytes(self.get(url))
+        def proofs(evidence, tag=None):
+            for url, sha256 in evidence.items():
+                context["public_sources"][url] = {"sha256": sha256, **({"tag": tag} if tag else {})}
 
-        def arch():
-            paths, evidence = arch_inventory(frozenset(dependencies))
-            report["public_evidence"].update(evidence)
+        def public(url, tag=None):
+            data = self.get(url)
+            proofs({url: digest_bytes(data)}, tag)
+            return data
+
+        def arch(*additions):
+            package_names = dependencies.union(additions)
+            for tree in omarchy():
+                for file, text in tree.items():
+                    if re.fullmatch(r"install/omarchy-(?:base|other|x86_64-only)\.packages", file):
+                        package_names.update(line.strip() for line in text.splitlines()
+                                             if re.fullmatch(r"[\w.+-]+", line.strip()))
+            paths, evidence, versions = arch_inventory(frozenset(package_names))
+            proofs(evidence)
+            context["dependency_versions"].update(versions)
             return paths
 
         def omarchy():
             if "omarchy" in dependencies:
                 for version in self.omarchy_versions:
                     tree, evidence = omarchy_inventory(version)
-                    report["public_evidence"].update(evidence)
+                    proofs(evidence, "v" + version)
+                    context["dependency_versions"]["omarchy"] = self.omarchy_versions
                     yield tree
 
         def installed(value):
@@ -504,7 +544,7 @@ class ReferenceCheck:
                     return None
             return None
 
-        def path(file, value, implementation=False):
+        def path(file, value, implementation=False, line=""):
             value, _, fragment = value.partition("#")
             value = installed_path(unquote(value))
             if fragment and not value:
@@ -523,6 +563,17 @@ class ReferenceCheck:
                 public("https://man.archlinux.org/man/proc.5.en" if value.startswith("/proc")
                        else "https://man.archlinux.org/man/pam_systemd.8.en")
                 return
+            if value in search_directories:
+                return
+            if value in HOME_ROOTS.values():
+                public(XDG)
+                return
+            if value == "~/.config/wofi/config":
+                if b"$XDG_CONFIG_HOME/wofi/config" in public("https://man.archlinux.org/man/wofi.1.en.txt"):
+                    return
+            if value.startswith("~/.cache/") and re.match(r"\s*watch\s*=", line):
+                if any('expanduser(config.get("watch"' in source for source in sources.values()):
+                    return
             if value.startswith(runtime_roots):
                 if any(source != file or implementation for source in runtime_paths.get(value, ())):
                     return
@@ -531,7 +582,19 @@ class ReferenceCheck:
                        and (parent in source or parent in runtime_paths)
                        for source in sources.values()):
                     return
+                if package and package.name == "agentd-attention" and value == "$XDG_RUNTIME_DIR/attention/attention.sock":
+                    version = package.version.rsplit("-", 1)[0]
+                    source = f"https://raw.githubusercontent.com/clickety-clacks/agentd/v{version}/src/attention.rs"
+                    code = public(source, "v" + version).decode()
+                    if 'env::var_os("XDG_RUNTIME_DIR")' in code and 'runtime_dir.join("attention").join("attention.sock")' in code:
+                        return
                 if any(candidate.startswith(value + "/") for candidate in runtime_paths):
+                    return
+                if any(candidate.removesuffix("/*") == value for candidate in runtime_paths):
+                    return
+                if value.startswith("~/.local/share/scottland/dev/") and any(
+                    candidate.startswith("~/.local/share/scottland/dev") for candidate in runtime_paths
+                ) and installed("/usr/lib/scottland/" + value.removeprefix("~/.local/share/scottland/dev/")):
                     return
             if value.startswith(("/", "~/", "$")):
                 if value.startswith(("~/", "$XDG_RUNTIME_DIR/")):
@@ -548,9 +611,6 @@ class ReferenceCheck:
                                 name = root + value.removeprefix(prefix)
                                 if name in tree or any(p.startswith(name + "/") for p in tree):
                                     return
-                    if value in HOME_ROOTS.values():
-                        public(XDG)
-                        return
                 elif installed(value):
                     return
                 elif value.startswith("/usr/share/omarchy/") or value == "/usr/share/omarchy":
@@ -569,24 +629,44 @@ class ReferenceCheck:
                     if unquote(fragment) not in markdown_anchors(source):
                         raise ValueError("fragment is absent from the packaged document")
                 return
-            elif not value.startswith("../"):
-                repo = package.repository if package else PROJECT
-                ref = self.tag if repo == PROJECT else f"v{package.version}"
-                if repo and ref:
-                    public_url = f"{repo}/blob/{ref}/{value.removeprefix('./')}"
-                    url(public_url + ("#" + fragment if fragment else ""))
-                    return
+            elif "/" not in value and any(posixpath.basename(candidate) == value
+                                           for candidate in files | runtime_paths.keys()):
+                return
+            elif package and package.project == "https://github.com/clickety-clacks/agentd":
+                version = package.version.rsplit("-", 1)[0]
+                tag = "v" + version
+                asset = f"agentd-{version}-x86_64-unknown-linux-gnu"
+                data = public(f"{package.project}/releases/download/{tag}/{asset}.tar.gz", tag)
+                with tarfile.open(fileobj=io.BytesIO(data)) as archive:
+                    if f"{asset}/{value}" in archive.getnames():
+                        return
             raise ValueError("path is absent from the package and its public runtime")
 
-        def command(executable, arguments):
+        def command(file, executable, arguments):
             name = posixpath.basename(executable)
+            if name == "make":
+                targets = [word for word in arguments.split() if re.fullmatch(r"[a-zA-Z][\w.-]*", word)]
+                recipes = "\n".join(item.texts.get("Makefile", "") for item in relevant)
+                if not recipes or any(not re.search(r"^" + re.escape(target) + r"\s*:", recipes, re.M)
+                                      for target in targets):
+                    raise ValueError("make target is absent from the packaged Makefile")
             if name in BUILTINS and not executable.startswith("/"):
                 if flags(arguments):
                     manual = "https://man.archlinux.org/man/bash.1.en.txt"
                     check_flags(name, arguments, self.get(manual).decode())
                     public(manual)
                 return
-            member = installed(executable) if executable.startswith("/") else installed(commands[name]) if name in commands else None
+            member = None
+            if "/" in executable:
+                path(file, executable)
+                member = installed(executable) or installed(posixpath.join(posixpath.dirname(file), executable))
+            elif name in commands:
+                member = installed(commands[name])
+            if name == "scottland" and (tool := re.match(r"\s+([a-z][\w-]*)(.*)", arguments)):
+                routed = "scottland-" + tool[1]
+                if routed in commands:
+                    command(file, routed, tool[2])
+                    return
             if name in commands or member in programs:
                 if member not in programs:
                     raise ValueError("packaged command target does not resolve")
@@ -604,13 +684,16 @@ class ReferenceCheck:
                     r"""\b(?:command|cmd|args?\[0\])\s*==\s*["']([\w-]+)["']|"""
                     r"""\.add_parser\(["']([\w-]+)["']""", script))
                 choices = {option for pair in subcommands for option in pair if option}
+                if script.lstrip().startswith("#!"):
+                    choices.update(re.findall(r"(?:^|[ \t])" + re.escape(name) +
+                                              r" +([a-z][\w-]*)\b", surface, re.M))
                 if sub and choices and sub[1] not in choices:
                     raise ValueError(f"subcommand {sub[1]} is absent from packaged command dispatch")
                 check_flags(name, arguments, surface)
                 return
             if name == "tightbeam":
                 surface, evidence = tightbeam_help()
-                report["public_evidence"].update(evidence)
+                proofs(evidence, TB_TAG)
                 entries = re.findall(r"^  (\S[^\n]*)(\n(?:[^\n]*\n)*?)(?=^  \S|\Z)", surface, re.M)
                 words = arguments.split()
                 if words and not words[0].startswith("-"):
@@ -624,8 +707,8 @@ class ReferenceCheck:
                 return
             if name == "wayfire" and (version := next((item.wayfire for item in relevant if item.wayfire), "")):
                 proof = f"https://raw.githubusercontent.com/WayfireWM/wayfire/v{version}/src/main.cpp"
-                check_flags(name, arguments, self.get(proof).decode())
-                public(proof)
+                check_flags(name, arguments, public(proof, "v" + version).decode())
+                context["dependency_versions"]["wayfire"] = version
                 return
             for tree in omarchy():
                 words = arguments.split()
@@ -638,7 +721,14 @@ class ReferenceCheck:
                 if name != "omarchy" and member in tree:
                     check_flags(name, arguments, tree[member])
                     return
-            if "usr/bin/" + name in arch() or (executable.startswith("/") and normalize(executable) in arch()):
+            binary = normalize(executable) if executable.startswith("/") else "usr/bin/" + name
+            if binary in arch() or not executable.startswith("/") and arch(name).get(binary) == name:
+                if name == "ghostty" and flags(arguments):
+                    reference = "https://ghostty.org/docs/config/reference"
+                    public("https://ghostty.org/docs/config")
+                    settings = Anchors(public(reference).decode()).ids
+                    if all(option.removeprefix("--") in settings for option in flags(arguments)):
+                        return
                 if flags(arguments):
                     section = 8 if name == "pacman" else 1
                     manual_name = "bash" if name == "sh" else name
@@ -684,14 +774,35 @@ class ReferenceCheck:
             raise ValueError(reason)
 
         for file, content in sorted(texts.items()):
-            for number, line in enumerate(content.splitlines(), 1):
+            lines = content.splitlines()
+            in_doctype = False
+            for number, line in enumerate(lines, 1):
+                declaration = in_doctype or line.lstrip().startswith("<!DOCTYPE")
+                in_doctype = declaration and ">" not in line
                 matches = list(RECORD.finditer(line))
                 for match in matches:
                     check(match[0], number, file, lambda: unknown("internal record identifier"))
                 for match in URL.finditer(line):
                     value = match[0].rstrip(".,;:")
-                    if not re.search(r'(?:xmlns(?::[\w-]+)?|xsi:schemaLocation)=["\']$', line[:match.start()]):
-                        check(value, number, file, lambda: url(value))
+                    if declaration or re.search(
+                        r'(?:xmlns(?::[\w-]+)?|xsi:schemaLocation)=["\']$', line[:match.start()]
+                    ):
+                        continue
+                    if value.endswith("?") and re.match(r"""['"]\s*\+""", line[match.end():]):
+                        continue  # Incomplete request expression, rather than a navigable URL.
+                    assigned = re.match(r"^([a-zA-Z_]\w*)=$", line[:match.start()].strip())
+                    catalog = re.match(r"""\w+=\(\n((?:[ \t]+['"][^\n]+\n)+)\)""", "\n".join(lines[number:])) if assigned else None
+                    if assigned and catalog and f'${assigned[1]}/$' in content:
+                        children = re.findall(r"""['"]([\w.-]+) ([0-9a-f]{64})['"]""", catalog[1])
+                        for child, sha256 in children:
+                            destination = value + "/" + child
+                            def pinned():
+                                if digest_bytes(public(destination)) != sha256:
+                                    raise ValueError("public source differs from the packaged checksum")
+                            check(destination, number, file, pinned)
+                        if children:
+                            continue
+                    check(value, number, file, lambda: url(value))
                 for match in SKILL.finditer(line):
                     name = match[1] or match[2]
 
@@ -705,7 +816,7 @@ class ReferenceCheck:
 
                     check(name, number, file, skill)
                 without_urls = URL.sub("", line)
-                for match in IDENTITY.finditer(without_urls):
+                for match in IDENTITY.finditer(without_urls if " (embedded help)" not in file else ""):
                     target = match[1] or match[2] or match[0]
                     if match[1] and not without_urls[:match.start()].rstrip().endswith(("`", "'", '"', "$")) and (
                         "@" not in match[0] and "." not in target
@@ -715,8 +826,6 @@ class ReferenceCheck:
                         continue
                     check(match[0], number, file,
                           lambda: unknown("specific user or machine in customer instructions"))
-                if file == ".MTREE":
-                    continue
                 for match in LINK.finditer(line):
                     value = match[1]
                     if not value.startswith(("http://", "https://")):
@@ -725,20 +834,22 @@ class ReferenceCheck:
                 # files run by an interpreter, check paths in human-facing
                 # comments, messages, usage, and literal absolute locations.
                 values = set(path_words(line))
+                if " (embedded help)" in file:
+                    values = {value for value in values if re.search(r"\s" + re.escape(value), line)}
                 source = file in sources or file.endswith((".py", ".lua", ".qml", ".sh"))
                 comment = line.lstrip().startswith(("#", "//", "/*"))
                 if not source and " (embedded help)" not in file:
                     link_labels = set(re.findall(r"\[(`[^`]+`)\]\(", line))
                     values.update(match[1] for match in CODE.finditer(line)
-                                  if match[0] not in link_labels and "/" in match[1]
+                                  if match[0] not in link_labels
                                   and RELATIVE_FILE.fullmatch(match[1]))
                 if source and not (comment or re.search(r"\b(?:echo|printf|print|throw|error|warn|usage)\b", line)):
                     values = {value for value in values if value.startswith(("/home/", "/root/", "/Users/"))}
                 for value in sorted(values):
                     if value.endswith(("/{sys.argv", "/$")):
                         continue  # Interpolated process ID in shell/Python snippets.
-                    check(value, number, file, lambda: path(file, value, implementation=source and not comment))
-            if file.startswith((".BUILDINFO", ".MTREE", ".PKGINFO")):
+                    check(value, number, file, lambda: path(file, value, implementation=source and not comment, line=line))
+            if file == ".PKGINFO":
                 continue
             fragments = [
                 (number, segment, explicit)
@@ -755,7 +866,7 @@ class ReferenceCheck:
                     nested = re.search(r"(?:^|\s)--\s+(.+)$", arguments)
                     if nested and re.match(r"(?:[a-z][\w.-]*|/[\w./-]+)(?:\s|$)", nested[1]):
                         fragments.append((number, nested[1], True))
-                if not explicit and name not in commands and name != "tightbeam" and not (
+                if not explicit and name not in commands and name not in {"tightbeam", "make"} and not (
                     arguments.lstrip().startswith("-") or (name.startswith(("scottland-", "omarchy-")) and
                     not posixpath.basename(file).startswith(name))
                 ):
@@ -764,9 +875,10 @@ class ReferenceCheck:
                     not explicit and not arguments and name in skills
                 ):
                     continue
-                if executable.startswith("/"):
-                    check(executable, number, file, lambda: path(file, executable))
-                check((executable + arguments).rstrip(), number, file, lambda: command(executable, arguments))
+                if "/" in executable and not executable.startswith("/"):
+                    check(executable, number, file, lambda: command(file, executable, arguments))
+                else:
+                    check((executable + arguments).rstrip(), number, file, lambda: command(file, executable, arguments))
         report["findings"].sort(key=lambda row: (row["file"], row["line"], row["reference"], row["reason"]))
         report["status"] = "fail" if report["findings"] else "pass"
         return report
@@ -779,7 +891,7 @@ def check_flags(name: str, arguments: str, surface: str) -> None:
             raise ValueError(f"flag {option} is absent from command help for {name}")
 
 
-def inspect(archives: list[Path], body: str, *, tag="", assets=None, get=None) -> dict:
+def inspect(archives: list[Path], body: str, *, tag="", source_commit="", assets=None, get=None) -> dict:
     packages = [Package(path) for path in sorted(archives)]
     check = ReferenceCheck(packages, tag, assets or {}, get or fetch)
     receipts = {}
@@ -788,17 +900,27 @@ def inspect(archives: list[Path], body: str, *, tag="", assets=None, get=None) -
         if expected is not None and expected != package.sha256:
             raise ValueError(f"Check A archive differs from verified bytes: {package.filename}")
         receipts[package.sha256] = {
-            "archive": package.filename,
+            "filename": package.filename,
             "package": package.name,
+            "version": package.version,
+            "archive_sha256": package.sha256,
+            "covered_paths": package.covered_paths,
             **check.scan(package, package.texts),
         }
     release = check.scan(None, {"release body": body})
     reports = [*receipts.values(), release]
     return {
-        "schema": SCHEMA, "tag": tag,
+        "schema": SCHEMA, "tag": tag, "source_commit": source_commit,
+        "checker": {
+            "repository": PROJECT,
+            "file": "packaging/arch/customer_boundary.py",
+            "commit": subprocess.check_output(["git", "-C", str(Path(__file__).resolve().parent),
+                                               "rev-parse", "HEAD"], text=True).strip(),
+            "sha256": digest_bytes(Path(__file__).read_bytes()),
+        },
         "status": "fail" if any(row["status"] == "fail" for row in reports) else "pass",
         "archives": receipts,
-        "release_body": {"sha256": digest_bytes(body.encode()), **release},
+        "release_body": {"sha256": digest_bytes(body.encode()), "reusable": False, **release},
     }
 
 

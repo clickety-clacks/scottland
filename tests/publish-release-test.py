@@ -2,6 +2,7 @@
 """The publisher must leave drafts alone until the VM and staged assets agree."""
 import importlib.util
 import io
+import hashlib
 import json
 import subprocess
 import sys
@@ -10,6 +11,7 @@ from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
+from urllib.error import HTTPError
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "packaging/arch"))
@@ -40,7 +42,9 @@ class PublishReleaseTests(unittest.TestCase):
         self.build_packages()
         self.corrupt_draft = False
         self.body = "Run `scottland-check-fixture --list`."
-        arch = patch.object(customer_boundary, "arch_inventory", return_value=({"usr/bin/sh": "bash"}, {}))
+        arch = patch.object(customer_boundary, "arch_inventory", return_value=(
+            {"usr/bin/sh": "bash", "usr/bin/du": "coreutils", "usr/bin/python3": "python"}, {}, {"bash": "5.2", "coreutils": "9.0"},
+        ))
         arch.start()
         self.addCleanup(arch.stop)
         network = patch.object(customer_boundary, "fetch", side_effect=self.anonymous_public_fixture)
@@ -51,7 +55,16 @@ class PublishReleaseTests(unittest.TestCase):
     def anonymous_public_fixture(url):
         if url == "https://raw.githubusercontent.com/WayfireWM/wayfire/v0.11.0/src/main.cpp":
             return b"Usage: wayfire -c, --config CONFIG"
+        if url == "https://man.archlinux.org/man/du.1.en.txt":
+            return b"Usage: du -s, --summarize -h, --human-readable"
+        if url == "https://haikarainen.github.io/light/":
+            raise HTTPError(url, 404, "Not Found", {}, None)
+        if url.startswith("https://github.com/clickety-clacks/scottland/blob/"):
+            return b"A public source file is reachable without authentication."
+        if url == "https://github.com/clickety-clacks/scottland":
+            return b"Public package home page."
         raise PermissionError("anonymous reader cannot open the link")
+
     def build_packages(self, name="scottland", extra=None):
         self.source_commit = "a" * 40
         self.source_tree = "b" * 40
@@ -62,14 +75,22 @@ class PublishReleaseTests(unittest.TestCase):
         for package in sorted(publisher.PACKAGES | {"companion"}):
             filename = f"{package}-0.4.16-1-x86_64.pkg.tar.zst"
             target = self.payload / filename
-            files = {".PKGINFO": (f"pkgname = {package}\npkgver = 0.4.16-1\n", 0o644)}
+            files = {
+                ".PKGINFO": (f"pkgname = {package}\npkgver = 0.4.16-1\n"
+                             "url = https://github.com/clickety-clacks/scottland\n", 0o644),
+                ".BUILDINFO": ("format = 2\nbuilddir = /build/fixture/src\n"
+                               "startdir = /build/fixture\n", 0o644),
+                ".MTREE": ("#mtree\n./usr type=dir\n", 0o644),
+            }
             if package == "scottland":
                 files[".PKGINFO"] = (files[".PKGINFO"][0] + "depend = wayfire=0.11.0\n"
                                      "depend = companion\n", 0o644)
                 files.update({
                     publisher.CORE_MODULE: ("native module fixture", 0o644),
                     "usr/bin/scottland-check-fixture": (
-                        "#!/bin/sh\nprintf 'Usage: scottland-check-fixture --list\\n'\n", 0o755
+                        "#!/bin/sh\nprintf 'Usage: scottland-check-fixture --list\\n'\n"
+                        'directory="${XDG_RUNTIME_DIR}/scottland"\n'
+                        'touch "$directory/wayfire.ini"\n', 0o755
                     ),
                     "usr/share/scottland/skills/guide/SKILL.md": (
                         "---\nname: guide\n---\n", 0o644
@@ -78,9 +99,34 @@ class PublishReleaseTests(unittest.TestCase):
                         "Run `scottland-check-fixture --list`. Read the `guide` skill.\n"
                         "[Guide](skills/guide/SKILL.md)\n"
                         "Run `wayfire --config /usr/share/companion/example.conf`.\n"
-                        "Read this guide in `Scottland`; ssh shells can read it too.\n", 0o644
+                        "Read this guide in `Scottland`; ssh shells can read it too.\n"
+                        "See `$XDG_RUNTIME_DIR/scottland/wayfire.ini`.\n"
+                        "\n```bash\ndu -sh \"$XDG_RUNTIME_DIR\"/scottland/*\n```\n", 0o644
                     ),
                 })
+            if package == "scottland-omarchy":
+                files[".PKGINFO"] = (files[".PKGINFO"][0] + "depend = scottland=0.4.16-1\n", 0o644)
+                files.update({
+                    "usr/lib/scottland/libexec/scottland-omarchy-fixture": (
+                        '#!/usr/bin/python3\n'
+                        'settings = str(Path(os.environ.get("XDG_CONFIG_HOME", Path.home()/".config"))'
+                        '/"scottland/fixture.ini")\n', 0o755,
+                    ),
+                    "usr/share/scottland/skills/scottland-omarchy/SKILL.md": (
+                        "The adapter reads `~/.config/scottland/fixture.ini`.\n"
+                        "Use `$XDG_RUNTIME_DIR/scottland/wayfire.ini`.\n", 0o644,
+                    ),
+                    "usr/share/polkit-1/actions/org.fixture.policy": (
+                        "<!DOCTYPE policyconfig PUBLIC \"-//Example//EN\"\n"
+                        " \"https://fixture.invalid/schema.dtd\">\n"
+                        "<policyconfig/>\n", 0o644,
+                    ),
+                })
+            if package == "scottland-sunlight":
+                files["usr/share/scottland/sunlight/default.conf"] = (
+                    "# Public project information https://github.com/clickety-clacks/scottland\n"
+                    "enabled = true\n", 0o644,
+                )
             if package == "companion":
                 files["usr/share/companion/example.conf"] = ("enabled = true\n", 0o644)
             if package == name and extra:
@@ -155,7 +201,7 @@ class PublishReleaseTests(unittest.TestCase):
         if args[:2] == ("release", "view"):
             return json.dumps({
                 "isDraft": True, "isPrerelease": False, "body": self.body,
-                "assets": [{"name": name} for name in self.assets],
+                "assets": [{"name": asset} for name in self.assets for asset in (name, name + ".sig")],
             })
         if args[:2] == ("release", "download"):
             directory = Path(args[args.index("--dir") + 1])
@@ -259,6 +305,22 @@ class PublishReleaseTests(unittest.TestCase):
         receipt = json.loads((self.root / "CHECK-A.json").read_text())
         self.assertEqual(receipt["status"], "pass")
         self.assertEqual(set(receipt["archives"]), set(self.assets.values()))
+        self.assertEqual(receipt["source_commit"], "c" * 40)
+        self.assertEqual(receipt["checker"]["sha256"], publisher.digest(Path(customer_boundary.__file__)))
+        self.assertFalse(receipt["release_body"]["reusable"])
+        core = next(row for row in receipt["archives"].values() if row["package"] == "scottland")
+        self.assertEqual(core["version"], "0.4.16-1")
+        self.assertIn(".PKGINFO", core["covered_paths"])
+        self.assertNotIn(".BUILDINFO", core["covered_paths"])
+        self.assertIn("usr/share/scottland/guide.md", core["covered_paths"])
+        with subprocess.Popen(["tar", "-xOf", str(self.payload / core["filename"]), "usr/share/scottland/guide.md"],
+                              stdout=subprocess.PIPE) as extract:
+            self.assertEqual(hashlib.file_digest(extract.stdout, "sha256").hexdigest(),
+                             core["covered_paths"]["usr/share/scottland/guide.md"])
+            self.assertEqual(extract.wait(), 0)
+        sources = core["resolution_context"]["public_sources"]
+        proof = sources["https://raw.githubusercontent.com/WayfireWM/wayfire/v0.11.0/src/main.cpp"]
+        self.assertEqual(proof["tag"], "v0.11.0")
 
     def test_inaccessible_references_keep_signed_draft_private(self):
         bad_path = "/" + "opt/" + "fixture-only/missing.conf"
@@ -289,6 +351,32 @@ class PublishReleaseTests(unittest.TestCase):
                     self.assertIn(file, str(error.exception))
                     self.assertIn(reference, str(error.exception))
                     self.assertFalse(any(call.args[:2] == ("release", "edit") for call in gh.mock_calls))
+
+    def test_rc7_reference_classes_keep_signed_draft_private(self):
+        skill = "usr/share/scottland/agents/skills/scottland/operating.md"
+        config = "usr/share/scottland/scottland.ini"
+        dead_url = "https://haikarainen.github.io/light/"
+        self.build_packages(extra={
+            skill: (
+                "Read `README.md` for install instructions.\n"
+                "Run `make dev-install`, `make dev-uninstall`, `make plugin` or `make test-hooks`.\n"
+                "```bash\nSCOTTLAND_HEADLESS_DIR=OLD/build/test tests/reload-rehearsal-test.sh OLD\n```\n"
+                "Then use `tests/headless.sh`.\n", 0o644,
+            ),
+            config: (f"# Legacy command documentation: {dead_url}\n", 0o644),
+        })
+        self.write_report()
+        with patch.object(publisher, "gh", side_effect=self.fake_github) as gh:
+            with self.assertRaisesRegex(ValueError, "Check A failed"):
+                publisher.publish("v0.4.16", self.root, self.report)
+            self.assertFalse(any(call.args[:2] == ("release", "edit") for call in gh.mock_calls))
+        receipt = json.loads((self.root / "CHECK-A.json").read_text())
+        findings = {(finding["file"], finding["reference"])
+                    for row in receipt["archives"].values() for finding in row["findings"]}
+        self.assertEqual(findings, {(skill, reference) for reference in (
+            "README.md", "make dev-install", "make dev-uninstall", "make plugin", "make test-hooks",
+            "tests/headless.sh", "tests/reload-rehearsal-test.sh",
+        )} | {(config, dead_url)})
 
     def test_release_body_failure_keeps_matching_signed_draft_private(self):
         self.write_report()
