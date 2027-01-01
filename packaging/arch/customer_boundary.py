@@ -721,6 +721,19 @@ class ReferenceCheck:
                         raise ValueError("fragment is absent from the packaged document")
                 return
             elif "/" not in value:
+                if re.fullmatch(r"[\w@.:-]+\.(?:service|socket|target|timer|path|scope|slice|mount|automount|swap)", value):
+                    # systemd units are named by filename and searched in
+                    # unit directories. A companion can provide an optional
+                    # unit without being a required dependency.
+                    locations = {f"{root}/systemd/{scope}/{value}"
+                                 for root in ("usr/lib", "etc") for scope in ("user", "system")}
+                    for owner in self.packages:
+                        if locations & (owner.files | owner.links.keys()):
+                            if owner is not package:
+                                context["bundled_dependencies"][owner.filename] = {
+                                    "version": owner.version, "sha256": owner.sha256,
+                                }
+                            return
                 folder = posixpath.dirname(file)
                 examples = f"{folder}/examples/"
                 if any(candidate.startswith(examples) and posixpath.basename(candidate) == value

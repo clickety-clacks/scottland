@@ -128,6 +128,7 @@ class PublishReleaseTests(unittest.TestCase):
                     ),
                 })
             if package == "scottland-sunlight":
+                files["usr/lib/systemd/user/fixture-companion.service"] = ("[Service]\n", 0o644)
                 files["usr/share/scottland/sunlight/default.conf"] = (
                     "# Public project information https://github.com/clickety-clacks/scottland\n"
                     "enabled = true\n", 0o644,
@@ -390,6 +391,7 @@ class PublishReleaseTests(unittest.TestCase):
             "`~/.local/state/fixture-runtime/names.json`.\n"
             "Read `~/.claude/settings.json` and run `claude --resume`.\n"
             "It never reads or writes `config.toml`.\n"
+            "The optional package carries `fixture-companion.service`.\n"
             "```sh\n"
             "ver=1.2.3\n"
             'base="https://github.com/clickety-clacks/scottland/releases/download/v${ver}"\n'
@@ -451,6 +453,8 @@ class PublishReleaseTests(unittest.TestCase):
                 versions = companion["resolution_context"]["dependency_versions"]
                 self.assertEqual(versions["rust"], "1.90")
                 self.assertEqual(versions["widget-extras-bin"], "1.2.3-1")
+                self.assertIn("scottland-sunlight-0.4.16-1-x86_64.pkg.tar.zst",
+                              companion["resolution_context"]["bundled_dependencies"])
 
     def test_release_body_failure_keeps_matching_signed_draft_private(self):
         self.write_report()
