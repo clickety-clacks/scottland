@@ -69,7 +69,7 @@ class PublishReleaseTests(unittest.TestCase):
             return b"Public package home page."
         raise PermissionError("anonymous reader cannot open the link")
 
-    def build_packages(self, name="scottland", extra=None):
+    def build_packages(self, name="scottland", extra=None, extras=None):
         self.source_commit = "a" * 40
         self.source_tree = "b" * 40
         self.assets = {}
@@ -138,6 +138,7 @@ class PublishReleaseTests(unittest.TestCase):
                 files["usr/share/companion/example.conf"] = ("enabled = true\n", 0o644)
             if package == name and extra:
                 files.update(extra)
+            files.update((extras or {}).get(package, {}))
             with tempfile.TemporaryFile() as raw:
                 with tarfile.open(fileobj=raw, mode="w") as archive:
                     for path, (content, mode) in files.items():
@@ -400,6 +401,103 @@ class PublishReleaseTests(unittest.TestCase):
                 })
                 self.assert_release_reference(config, reference, valid=subcommand == "transparency",
                                               reason="absent from packaged command dispatch")
+
+    def test_rc8_signed_draft_publishes_only_with_real_references(self):
+        # The rc8 draft failed Check A on two text problems and two checker
+        # false positives. The repaired draft publishes; each repaired class
+        # keeps a planted-bad counterpart that leaves the draft private.
+        skill = "usr/share/scottland/agents/skills/scottland/operating.md"
+        config = "usr/share/scottland/scottland.ini"
+        flavorings = "usr/lib/gooarchy-flavorings/"
+        helper = flavorings + "gooarchy_theme_refresh.py"
+        sibling = flavorings + "gooarchy-theme-refresh"
+        readme = "https://github.com/clickety-clacks/scottland"
+        toggle = "scottland-ctl transparency toggle"
+        dev_path = "~/.local/share/scottland/" + "releases/"
+        fixed_text = (
+            "Follow the install and upgrade instructions in the Scottland README\n"
+            f"({readme}) for the current published tag.\n\n"
+            "To check whether a running session predates the installed build: compare the compositor's start\n"
+            "time (`ps -o lstart= -C wayfire`) with the package's install date.\n"
+        )
+        rc8_fragment = fixed_text.replace(f"({readme})", f"({readme}#readme)")
+        rc8_dev_path = fixed_text.replace(
+            "with the package's install date.\n",
+            "with when the build was installed (the package's install date, or\n"
+            f"in dev mode the snapshot's time: `ls -l --time-style=full-iso {dev_path}`).\n",
+        )
+
+        def ctl(tables):
+            return (b"\x7fELF\0another-literalusage: scottland-ctl [COMMAND] [ARGS...]\n\n"
+                    b"Settings and window commands:\n" + tables + b"\n"
+                    b"Session commands:\n"
+                    b"  lock                  lock the session\n\0")
+
+        listed = b"  windows [--json]      list windows\n  transparency toggle  toggle transparency\n"
+        unlisted = b"  windows [--json]      list windows\n"
+        helper_text = ('import sys\nif len(sys.argv) > 1:\n'
+                       '    sys.exit("usage: gooarchy-theme-refresh")\n')
+
+        def draft(text=fixed_text, tables=listed, ship_sibling=True):
+            omarchy = {helper: (helper_text, 0o644)}
+            if ship_sibling:
+                omarchy[sibling] = ("#!/bin/sh\nexec python3 /" + helper + ' "$@"\n', 0o755)
+            self.build_packages(extras={
+                "scottland": {
+                    skill: (text, 0o644),
+                    "usr/bin/scottland-ctl": (ctl(tables), 0o755),
+                    config: (f"command_transparency = {toggle}\n", 0o644),
+                },
+                "scottland-omarchy": omarchy,
+            })
+
+        def public_get(url):
+            if url == "https://man.archlinux.org/man/ps.1.en.txt":
+                return b"Usage: ps -o format -C cmdlist"
+            if url == "https://man.archlinux.org/man/ls.1.en.txt":
+                return b"Usage: ls -l --time-style=TIME_STYLE"
+            return self.anonymous_public_fixture(url)
+
+        inventory = ({"usr/bin/sh": "bash", "usr/bin/du": "coreutils", "usr/bin/ls": "coreutils",
+                      "usr/bin/python3": "python", "usr/bin/ps": "procps-ng"},
+                     {}, {"bash": "5.2", "coreutils": "9.0", "python": "3.13", "procps-ng": "4.0"})
+        cases = (
+            ("repaired rc8 draft", {}, set()),
+            ("helper names a program the package lacks", {"ship_sibling": False},
+             {(helper, "gooarchy-theme-refresh", "")}),
+            ("native binary does not list the subcommand", {"tables": unlisted},
+             {(config, toggle, "absent from packaged command dispatch")}),
+            ("rc8 README fragment reintroduced", {"text": rc8_fragment},
+             {(skill, readme + "#readme", "fragment is absent from the public page")}),
+            ("rc8 development path reintroduced", {"text": rc8_dev_path},
+             {(skill, dev_path.rstrip("/"), "")}),
+        )
+        for case, change, expected in cases:
+            with self.subTest(case=case):
+                draft(**change)
+                self.write_report()
+                with patch.object(publisher, "gh", side_effect=self.fake_github) as gh, \
+                     patch.object(customer_boundary, "fetch", side_effect=public_get), \
+                     patch.object(customer_boundary, "arch_inventory", return_value=inventory):
+                    if expected:
+                        with self.assertRaisesRegex(ValueError, "Check A failed"):
+                            publisher.publish("v0.4.16", self.root, self.report)
+                    else:
+                        publisher.publish("v0.4.16", self.root, self.report)
+                    self.assertEqual(any(call.args[:2] == ("release", "edit") for call in gh.mock_calls),
+                                     not expected)
+                receipt = json.loads((self.root / "CHECK-A.json").read_text())
+                findings = [row for archive in receipt["archives"].values() for row in archive["findings"]]
+                self.assertEqual({(row["file"], row["reference"]) for row in findings},
+                                 {(file, reference) for file, reference, _ in expected})
+                for file, reference, reason in expected:
+                    row = next(row for row in findings if (row["file"], row["reference"]) == (file, reference))
+                    self.assertIn(reason, row["reason"])
+                if not expected:
+                    resolved = {(row["file"], row["reference"])
+                                for archive in receipt["archives"].values() for row in archive["resolved"]}
+                    self.assertLessEqual({(helper, "gooarchy-theme-refresh"), (config, toggle),
+                                          (skill, readme)}, resolved)
 
     def assert_release_reference(self, file, reference, *, valid, reason=""):
         self.write_report()
