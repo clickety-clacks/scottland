@@ -141,8 +141,13 @@ class PublishReleaseTests(unittest.TestCase):
             with tempfile.TemporaryFile() as raw:
                 with tarfile.open(fileobj=raw, mode="w") as archive:
                     for path, (content, mode) in files.items():
-                        data = content.encode() if isinstance(content, str) else content
                         member = tarfile.TarInfo(path)
+                        if mode == tarfile.SYMTYPE:
+                            member.type = mode
+                            member.linkname = content
+                            archive.addfile(member)
+                            continue
+                        data = content.encode() if isinstance(content, str) else content
                         member.size = len(data)
                         member.mode = mode
                         archive.addfile(member, io.BytesIO(data))
@@ -358,6 +363,60 @@ class PublishReleaseTests(unittest.TestCase):
                     self.assertIn(file, str(error.exception))
                     self.assertIn(reference, str(error.exception))
                     self.assertFalse(any(call.args[:2] == ("release", "edit") for call in gh.mock_calls))
+
+    def test_helper_usage_resolves_only_when_the_program_is_shipped(self):
+        helper = "usr/lib/companion/refresh_fixture.py"
+        for name in ("refresh-fixture", "missing-refresh-fixture"):
+            with self.subTest(name=name):
+                self.build_packages("companion", {
+                    "usr/lib/companion/refresh-fixture": ("#!/bin/sh\n", 0o755),
+                    helper: (f'print("usage: {name}")\n', 0o644),
+                })
+                self.assert_release_reference(helper, name, valid=name == "refresh-fixture")
+
+    def test_public_native_entry_point_supplies_its_own_dispatch(self):
+        config = "usr/share/scottland/defaults.ini"
+        for subcommand in ("transparency", "private-only"):
+            with self.subTest(subcommand=subcommand):
+                reference = f"scottland-ctl {subcommand} toggle"
+                self.build_packages(extra={
+                    ".INSTALL": ("/usr/lib/scottland/tools/base/scottland-source adopt\n", 0o644),
+                    "usr/bin/scottland-ctl": (
+                        "/usr/lib/scottland/tools/current/bin/scottland-ctl", tarfile.SYMTYPE
+                    ),
+                    "usr/lib/scottland/libexec/scottland-ctl": (
+                        '#!/bin/sh\nprintf "usage: scottland-ctl private-only toggle\\n"\n', 0o755
+                    ),
+                    "usr/lib/scottland/tools/base/scottland-ctl": (
+                        b"\x7fELF\0usage: scottland-ctl [COMMAND] [ARGS...]\n\n"
+                        b"Settings and window commands:\n"
+                        b"  windows [--json]      list windows\n"
+                        b"  transparency toggle  toggle transparency\n\n"
+                        b"Session commands:\n"
+                        b"  lock                  lock the session\n"
+                        b"\0usage: scottland-ctl transparency toggle | status [window-id]\0", 0o755
+                    ),
+                    config: (f"command_transparency = {reference}\n", 0o644),
+                })
+                self.assert_release_reference(config, reference, valid=subcommand == "transparency",
+                                              reason="absent from packaged command dispatch")
+
+    def assert_release_reference(self, file, reference, *, valid, reason=""):
+        self.write_report()
+        with patch.object(publisher, "gh", side_effect=self.fake_github) as gh:
+            if valid:
+                publisher.publish("v0.4.16", self.root, self.report)
+            else:
+                with self.assertRaisesRegex(ValueError, "Check A failed"):
+                    publisher.publish("v0.4.16", self.root, self.report)
+            self.assertEqual(any(call.args[:2] == ("release", "edit") for call in gh.mock_calls), valid)
+        receipt = json.loads((self.root / "CHECK-A.json").read_text())
+        outcome = "resolved" if valid else "findings"
+        matches = [row for archive in receipt["archives"].values() for row in archive[outcome]
+                   if (row["file"], row["reference"]) == (file, reference)]
+        self.assertEqual(len(matches), 1)
+        if reason and not valid:
+            self.assertIn(reason, matches[0]["reason"])
 
     def test_rc7_reference_classes_keep_signed_draft_private(self):
         skill = "usr/share/scottland/agents/skills/scottland/operating.md"

@@ -170,6 +170,25 @@ def usage_text(text: str) -> str:
         r"(?m:^[ \t]*[\w.-]+\.add_(?:argument|parser)\([^\n]+)", text))
 
 
+def native_command_help(name: str, strings: str) -> tuple[set[str], str]:
+    # A single usage error can describe just one subcommand. Read the command
+    # tables under the program's own usage header for the advertised set.
+    heading = r"(?:[a-z][\w /-]* )?commands:[ \t]*\n"
+    row = r"[ \t]+\S[^\n]*(?:\n|$)"
+    blocks = re.findall(
+        r"(?im)\busage:[ \t]+" + re.escape(name) + r"(?=[ \t]|\n)[^\n]*\n"
+        r"((?:[ \t]*\n|" + row + r"|" + heading + r")*)", strings)
+    choices = set()
+    tables = []
+    for block in blocks:
+        for table in re.findall(r"(?im)^" + heading + r"((?:" + row + r")+)", block):
+            tables.append(table)
+            indent = re.match(r"[ \t]+", table)[0]
+            for names in re.findall(r"(?m)^" + indent + r"([a-z][\w-]*(?: / [a-z][\w-]*)*)\b", table):
+                choices.update(names.split(" / "))
+    return choices, "\n".join(tables)
+
+
 class Package:
     def __init__(self, path: Path):
         self.filename = path.name
@@ -467,31 +486,31 @@ def code_lines(file: str, content: str):
             fence = None if fence is not None else marker[2]
             continue
         for match in CODE.finditer(line):
-            yield number, match[1], False
+            yield number, match[1], "example"
         message = re.search(r'''\b(?:run|invoke|execute)\s+['"]([^'"]+)['"]''', stripped, re.I)
         if message:
-            yield number, message[1], True
+            yield number, message[1], "command"
         if fence in SHELL or stripped.startswith("$ "):
             statement = continuation + stripped.removeprefix("$ ")
             try:
                 shlex.split(statement, comments=True)
             except ValueError:
                 if not continuation:
-                    yield number, stripped, True
+                    yield number, stripped, "command"
                 continuation = statement + "\n"
                 continue
             if not continuation:
-                yield number, statement, True
+                yield number, statement, "command"
             continuation = ""
         elif document and (fence == "" or line.startswith("    ")):
-            yield number, stripped, False
+            yield number, stripped, "example"
         launch = re.match(r"^(?:Exec(?:Start|Stop|Reload)?|command_[\w-]+)\s*=\s*(.*)", stripped)
         if launch:
-            yield number, launch[1].lstrip("-+@:"), True
+            yield number, launch[1].lstrip("-+@:"), "command"
         usage = re.search(r"""\busage:\s*([^"'`]+)""", stripped, re.I)
         if usage and usage[1].split() and " (embedded help)" not in file:
             if usage[1].split()[0] != posixpath.basename(file):
-                yield number, usage[1], True
+                yield number, usage[1], "usage"
 
 
 def path_words(line: str):
@@ -545,11 +564,16 @@ class ReferenceCheck:
         links = {name: target for item in relevant for name, target in item.links.items()}
         programs = {name: source for item in relevant for name, source in item.programs.items()}
         skills = set().union(*(item.skills for item in relevant))
-        commands = {
-            posixpath.basename(name): name for name in sorted(programs.keys() | links.keys())
-            if name.startswith(("usr/bin/", "bin/", "usr/lib/scottland/libexec/"))
-        }
+        # A bare invocation uses the public entry point even if the package
+        # also keeps a private implementation with the same basename.
+        commands = {}
+        command_paths = sorted(programs.keys() | links.keys())
+        for directory in ("usr/bin/", "bin/", "usr/lib/scottland/libexec/"):
+            for member in command_paths:
+                if member.startswith(directory):
+                    commands.setdefault(posixpath.basename(member), member)
         native = [(item, file, *evidence) for item in relevant for file, evidence in item.native.items()]
+        native_strings = {file: strings for _, file, strings, _ in native}
         sources = {
             name: source for item in relevant for name, source in item.texts.items()
             if name in item.programs or name == ".INSTALL"
@@ -803,7 +827,7 @@ class ReferenceCheck:
                 return "path explicitly described as unused"
             raise ValueError("path is absent from the package and its public runtime")
 
-        def command(file, executable, arguments):
+        def command(file, executable, arguments, *, usage=False):
             name = posixpath.basename(executable)
             if name == "make":
                 targets = [word for word in arguments.split() if re.fullmatch(r"[a-zA-Z][\w.-]*", word)]
@@ -821,8 +845,12 @@ class ReferenceCheck:
             if "/" in executable:
                 path(file, executable)
                 member = installed(executable) or installed(posixpath.join(posixpath.dirname(file), executable))
-            elif name in commands:
-                member = installed(commands[name])
+            else:
+                sibling = posixpath.join(posixpath.dirname(file), name)
+                if usage and package is not None and sibling in package.programs:
+                    member = sibling
+                elif name in commands:
+                    member = installed(commands[name])
             if name == "scottland" and (tool := re.match(r"\s+([a-z][\w-]*)(.*)", arguments)):
                 routed = "scottland-" + tool[1]
                 if routed in commands:
@@ -853,6 +881,10 @@ class ReferenceCheck:
                 if script.lstrip().startswith("#!"):
                     choices.update(re.findall(r"(?:^|[ \t])" + re.escape(name) +
                                               r" +([a-z][\w-]*)\b", surface, re.M))
+                if member in native_strings:
+                    native_choices, native_help = native_command_help(posixpath.basename(member), native_strings[member])
+                    choices.update(native_choices)
+                    surface += "\n" + native_help
                 if sub and choices and sub[1] not in choices:
                     raise ValueError(f"subcommand {sub[1]} is absent from packaged command dispatch")
                 check_flags(name, arguments, surface)
@@ -1071,11 +1103,12 @@ class ReferenceCheck:
             if file == ".PKGINFO":
                 continue
             fragments = [
-                (number, segment, explicit)
-                for number, snippet, explicit in code_lines(file, content)
-                for segment in (shell_segments(snippet) if explicit else (snippet,))
+                (number, segment, kind)
+                for number, snippet, kind in code_lines(file, content)
+                for segment in ((snippet,) if kind == "example" else shell_segments(snippet))
             ]
-            for number, snippet, explicit in fragments:
+            for number, snippet, kind in fragments:
+                explicit = kind != "example"
                 match = COMMAND.match(snippet.strip())
                 if not match:
                     continue
@@ -1084,7 +1117,7 @@ class ReferenceCheck:
                 if name == "scottland-exec":
                     nested = re.search(r"(?:^|\s)--\s+(.+)$", arguments)
                     if nested and re.match(r"(?:[a-z][\w.-]*|/[\w./-]+)(?:\s|$)", nested[1]):
-                        fragments.append((number, nested[1], True))
+                        fragments.append((number, nested[1], "command"))
                 if not explicit and name not in commands and name not in {"tightbeam", "make"} and not (
                     arguments.lstrip().startswith("-") or (name.startswith(("scottland-", "omarchy-")) and
                     not posixpath.basename(file).startswith(name))
@@ -1097,7 +1130,8 @@ class ReferenceCheck:
                 if "/" in executable and not executable.startswith("/"):
                     check(executable, number, file, lambda: command(file, executable, arguments))
                 else:
-                    check((executable + arguments).rstrip(), number, file, lambda: command(file, executable, arguments))
+                    check((executable + arguments).rstrip(), number, file,
+                          lambda: command(file, executable, arguments, usage=kind == "usage"))
         report["findings"].sort(key=lambda row: (row["file"], row["line"], row["reference"], row["reason"]))
         report["status"] = "fail" if report["findings"] else "pass"
         return report
