@@ -269,3 +269,7 @@ Specified in windowing-keys.md WK36 and WP1.
 | 10-05 | Super+arrows reach widgets too: rail widgets are navigation targets like any window, judged by where they appear. No skip rules beyond what moving to the neighbor in that direction needs (not minimized-but-visible things, not widgets, not the periphery). | WK40 |
 
 | 10-14 | Switching dark/light mode restores the wallpaper last used in that mode alongside its remembered theme. Preserve manual choices and theme-only state; unavailable images fall back without blanking or retry loops. No new daemon, UI, config or timer migration. Device validation follows reviewed source landing. | O18, omarchy-theme-memory |
+
+### 2027-01-01 — Customer references at publication
+
+The existing publisher checks the release body and every attached signed package before it makes the draft public. A reference finds its target in the package set or in public material a customer can reach anonymously. The per-archive receipt uses the archive SHA-256 so downstream publishers can identify the same bytes. See [RP1](../core/INVARIANTS.md#release-publication).

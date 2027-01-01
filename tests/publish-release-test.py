@@ -1,53 +1,116 @@
 #!/usr/bin/env python3
 """The publisher must leave drafts alone until the VM and staged assets agree."""
 import importlib.util
+import io
 import json
+import subprocess
+import sys
+import tarfile
 from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "packaging/arch"))
 SPEC = importlib.util.spec_from_file_location(
     "publish_release", ROOT / "packaging/arch/publish-release.py"
 )
 publisher = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(publisher)
+import customer_boundary
 
 
 class PublishReleaseTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        keyring = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(keyring.cleanup)
+        cls.gpg = ["gpg", "--homedir", keyring.name, "--batch", "--pinentry-mode", "loopback", "--passphrase", ""]
+        subprocess.run([*cls.gpg, "--quick-generate-key", "Release fixture signing key",
+                        "ed25519", "sign", "0"], check=True, capture_output=True)
+
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
         self.payload = self.root / "payload"
         self.payload.mkdir()
-        signatures_dir = self.root / "signatures"
-        signatures_dir.mkdir()
-        self.module_sha = "d" * 64
-        mocked_module = patch.object(publisher, "module_digest", return_value=self.module_sha)
-        mocked_module.start()
-        self.addCleanup(mocked_module.stop)
+        (self.root / "signatures").mkdir()
+        self.build_packages()
+        self.corrupt_draft = False
+        self.body = "Run `scottland-check-fixture --list`."
+        arch = patch.object(customer_boundary, "arch_inventory", return_value=({"usr/bin/sh": "bash"}, {}))
+        arch.start()
+        self.addCleanup(arch.stop)
+        network = patch.object(customer_boundary, "fetch", side_effect=self.anonymous_public_fixture)
+        network.start()
+        self.addCleanup(network.stop)
+
+    @staticmethod
+    def anonymous_public_fixture(url):
+        if url == "https://raw.githubusercontent.com/WayfireWM/wayfire/v0.11.0/src/main.cpp":
+            return b"Usage: wayfire -c, --config CONFIG"
+        raise PermissionError("anonymous reader cannot open the link")
+    def build_packages(self, name="scottland", extra=None):
         self.source_commit = "a" * 40
         self.source_tree = "b" * 40
         self.assets = {}
         packages = []
         signatures = []
         rows = []
-        for name in sorted(publisher.PACKAGES):
-            filename = f"{name}-0.4.16-1-x86_64.pkg.tar.zst"
+        for package in sorted(publisher.PACKAGES | {"companion"}):
+            filename = f"{package}-0.4.16-1-x86_64.pkg.tar.zst"
             target = self.payload / filename
-            target.write_text(name)
+            files = {".PKGINFO": (f"pkgname = {package}\npkgver = 0.4.16-1\n", 0o644)}
+            if package == "scottland":
+                files[".PKGINFO"] = (files[".PKGINFO"][0] + "depend = wayfire=0.11.0\n"
+                                     "depend = companion\n", 0o644)
+                files.update({
+                    publisher.CORE_MODULE: ("native module fixture", 0o644),
+                    "usr/bin/scottland-check-fixture": (
+                        "#!/bin/sh\nprintf 'Usage: scottland-check-fixture --list\\n'\n", 0o755
+                    ),
+                    "usr/share/scottland/skills/guide/SKILL.md": (
+                        "---\nname: guide\n---\n", 0o644
+                    ),
+                    "usr/share/scottland/guide.md": (
+                        "Run `scottland-check-fixture --list`. Read the `guide` skill.\n"
+                        "[Guide](skills/guide/SKILL.md)\n"
+                        "Run `wayfire --config /usr/share/companion/example.conf`.\n", 0o644
+                    ),
+                })
+            if package == "companion":
+                files["usr/share/companion/example.conf"] = ("enabled = true\n", 0o644)
+            if package == name and extra:
+                files.update(extra)
+            with tempfile.TemporaryFile() as raw:
+                with tarfile.open(fileobj=raw, mode="w") as archive:
+                    for path, (content, mode) in files.items():
+                        data = content.encode()
+                        member = tarfile.TarInfo(path)
+                        member.size = len(data)
+                        member.mode = mode
+                        archive.addfile(member, io.BytesIO(data))
+                raw.seek(0)
+                with target.open("wb") as compressed:
+                    subprocess.run(["zstd", "-q"], stdin=raw, stdout=compressed, check=True)
             self.assets[filename] = publisher.digest(target)
-            signature = signatures_dir / (filename + ".sig")
-            signature.write_text("signature " + name)
+            signature = self.root / "signatures" / (filename + ".sig")
+            signature.unlink(missing_ok=True)
+            subprocess.run([*self.gpg, "--detach-sign", "--output", str(signature), str(target)],
+                           check=True, capture_output=True)
+            subprocess.run([*self.gpg, "--verify", str(signature), str(target)], check=True, capture_output=True)
+            if package == "scottland":
+                self.module_sha = publisher.module_digest(target)
             signature_sha = publisher.digest(signature)
             signatures.append({"filename": filename, "payload_sha256": self.assets[filename],
                                "signature_sha256": signature_sha})
-            rows.append({"package": name, "version": "0.4.16-1", "architecture": "x86_64",
-                         "archive_sha256": self.assets[filename], "signature_sha256": signature_sha})
+            if package in publisher.PACKAGES:
+                rows.append({"package": package, "version": "0.4.16-1", "architecture": "x86_64",
+                             "archive_sha256": self.assets[filename], "signature_sha256": signature_sha})
             packages.append({
-                "name": name, "filename": filename, "sha256": self.assets[filename],
+                "name": package, "filename": filename, "sha256": self.assets[filename],
                 "version": "0.4.16-1", "architecture": "x86_64",
                 "source_revision": f"Scottland tag:v0.4.16-rc1 (resolved {self.source_commit})",
             })
@@ -90,7 +153,7 @@ class PublishReleaseTests(unittest.TestCase):
             })
         if args[:2] == ("release", "view"):
             return json.dumps({
-                "isDraft": True, "isPrerelease": False,
+                "isDraft": True, "isPrerelease": False, "body": self.body,
                 "assets": [{"name": name} for name in self.assets],
             })
         if args[:2] == ("release", "download"):
@@ -103,6 +166,7 @@ class PublishReleaseTests(unittest.TestCase):
             (directory / "SHA256SUMS").write_text(sums)
             return ""
         if args[:2] == ("release", "edit"):
+            self.assertEqual(Path(args[args.index("--notes-file") + 1]).read_text(), self.body)
             return "synthetic publish success"
         self.fail(f"unexpected GitHub command: {args}")
 
@@ -189,8 +253,49 @@ class PublishReleaseTests(unittest.TestCase):
         self.corrupt_draft = False
         with patch.object(publisher, "gh", side_effect=self.fake_github) as gh:
             publisher.publish("v0.4.16", self.root, self.report)
-            gh.assert_called_with("release", "edit", "v0.4.16", "--repo", publisher.REPO,
-                                  "--draft=false", "--latest")
+            self.assertEqual(gh.call_args.args[:-1], ("release", "edit", "v0.4.16", "--repo",
+                             publisher.REPO, "--draft=false", "--latest", "--notes-file"))
+        receipt = json.loads((self.root / "CHECK-A.json").read_text())
+        self.assertEqual(receipt["status"], "pass")
+        self.assertEqual(set(receipt["archives"]), set(self.assets.values()))
+
+    def test_inaccessible_references_keep_signed_draft_private(self):
+        bad_path = "/" + "opt/" + "fixture-only/missing.conf"
+        internal_id = "wi" + "_" + "d" * 8
+        home = "/" + "home/" + "fixture-user/settings.ini"
+        url = "https://" + "fixture.invalid/" + "notes"
+        doc = "usr/share/doc/companion/newly-shipped.md"
+        cases = (
+            (doc, "Run `obsolete-tool --list`.", "obsolete-tool"),
+            (doc, "Run `scottland-check-fixture --removed-option`.", "--removed-option"),
+            (doc, "Run `wayfire --removed-dependency-option`.", "--removed-dependency-option"),
+            ("usr/share/example/defaults.ini", f"source = {bad_path}", bad_path),
+            (doc, f"Read `{home}`.", home),
+            (doc, "Read the `missing-guide` skill.", "missing-guide"),
+            (doc, f"Release tracking record {internal_id}.", internal_id),
+            (doc, f"[Notes]({url})", url),
+            (".INSTALL", "\necho \"Run 'obsolete-install-tool' after upgrading\"\n", "obsolete-install-tool"),
+            (doc, "Run `ssh " + "fixture-machine`.", "fixture-machine"),
+        )
+        for file, content, reference in cases:
+            with self.subTest(reference=reference):
+                self.build_packages("scottland" if reference == "--removed-dependency-option" else "companion",
+                                    {file: (content, 0o644)})
+                self.write_report()
+                with patch.object(publisher, "gh", side_effect=self.fake_github) as gh:
+                    with self.assertRaises(ValueError) as error:
+                        publisher.publish("v0.4.16", self.root, self.report)
+                    self.assertIn(file, str(error.exception))
+                    self.assertIn(reference, str(error.exception))
+                    self.assertFalse(any(call.args[:2] == ("release", "edit") for call in gh.mock_calls))
+
+    def test_release_body_failure_keeps_matching_signed_draft_private(self):
+        self.write_report()
+        self.body = "Run `scottland-check-fixture --removed-option`."
+        with patch.object(publisher, "gh", side_effect=self.fake_github) as gh:
+            with self.assertRaisesRegex(ValueError, r"release body:1:.*--removed-option"):
+                publisher.publish("v0.4.16", self.root, self.report)
+            self.assertFalse(any(call.args[:2] == ("release", "edit") for call in gh.mock_calls))
 
 
 if __name__ == "__main__":
