@@ -388,13 +388,13 @@ class PublishReleaseTests(unittest.TestCase):
                         '#!/bin/sh\nprintf "usage: scottland-ctl private-only toggle\\n"\n', 0o755
                     ),
                     "usr/lib/scottland/tools/base/scottland-ctl": (
-                        b"\x7fELF\0usage: scottland-ctl [COMMAND] [ARGS...]\n\n"
+                        b"\x7fELF\0another-literalusage: scottland-ctl [COMMAND] [ARGS...]\n\n"
                         b"Settings and window commands:\n"
                         b"  windows [--json]      list windows\n"
                         b"  transparency toggle  toggle transparency\n\n"
                         b"Session commands:\n"
                         b"  lock                  lock the session\n"
-                        b"\0usage: scottland-ctl transparency toggle | status [window-id]\0", 0o755
+                        b"\0another-literalusage: scottland-ctl transparency toggle | status [window-id]\0", 0o755
                     ),
                     config: (f"command_transparency = {reference}\n", 0o644),
                 })

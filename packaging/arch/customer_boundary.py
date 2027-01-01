@@ -173,10 +173,11 @@ def usage_text(text: str) -> str:
 def native_command_help(name: str, strings: str) -> tuple[set[str], str]:
     # A single usage error can describe just one subcommand. Read the command
     # tables under the program's own usage header for the advertised set.
+    # Linkers can put the header immediately after another printable literal.
     heading = r"(?:[a-z][\w /-]* )?commands:[ \t]*\n"
     row = r"[ \t]+\S[^\n]*(?:\n|$)"
     blocks = re.findall(
-        r"(?im)\busage:[ \t]+" + re.escape(name) + r"(?=[ \t]|\n)[^\n]*\n"
+        r"(?im)usage:[ \t]+" + re.escape(name) + r"(?=[ \t]|\n)[^\n]*\n"
         r"((?:[ \t]*\n|" + row + r"|" + heading + r")*)", strings)
     choices = set()
     tables = []
