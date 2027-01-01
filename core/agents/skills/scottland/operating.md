@@ -5,7 +5,8 @@ so most work needs neither: settings in `~/.config/scottland/` apply live.
 
 ## Installation, upgrades and session selection
 
-Follow the repository `README.md` install/upgrade instructions for the current published tag.
+Follow the install and upgrade instructions in the Scottland README
+(https://github.com/clickety-clacks/scottland#readme) for the current published tag.
 On Arch, install the `scottland` core package built from that tag; an integration may provide a
 separate companion package and skill. Confirm the selected tag and installed versions before
 attributing behavior to a release. The core skill is installed at
@@ -20,12 +21,13 @@ by Wayfire.
 
 Before claiming an upgrade is active, inspect the development plugin link at
 `~/.local/share/scottland/dev/plugins/libscottland.so`: a valid dev plugin takes precedence over
-the packaged plugin. Preserve user-owned links and configuration. `make dev-install` builds and
-selects a committed development snapshot; it is not an ordinary package upgrade. Before retiring
-one, inspect its links and saved files: `make dev-uninstall` removes the dev selection and linked
-commands, but also removes `~/.config/scottland/scottland.ini`. Preserve personal configuration
-before removal and verify the packaged plugin in a fresh login afterward. It does not uninstall
-packages.
+the packaged plugin. Preserve user-owned links and configuration. A development install from a
+source checkout selects a committed development snapshot; it is not an ordinary package upgrade.
+Before retiring one, inspect its links and saved files: removing it also removes
+`~/.config/scottland/scottland.ini`, so preserve personal configuration first and verify the
+packaged plugin in a fresh login afterward. Removing it does not uninstall packages. How to make
+and remove a development install is in the Development section of the README
+(https://github.com/clickety-clacks/scottland#development).
 
 ## Reloading
 
@@ -43,21 +45,10 @@ A reload is only for a new build (after a package update or a dev install). A se
 needed only for changes to the launcher or session hooks.
 
 **Before reloading anyone's live session, rehearse that exact reload headless.** A reload swaps
-the compositor's code under open windows, and a crash there loses every one of them. On a test
-machine (never the user's daily machine), with two Scottland source checkouts there, both built
-(`make plugin`, `make test-hooks`): OLD at the commit the live session runs, NEW at the build you
-want to load.
-
-```bash
-cd NEW
-SCOTTLAND_HEADLESS_DIR=OLD/build/hl-rehearsal tests/reload-rehearsal-test.sh OLD
-```
-
-It starts a headless session on OLD's build, opens windows and widgets with real input, reloads it
-in place into NEW's plugin as `scottland-reload` does, checks that it survived, still renders and
-still takes input, then stops the session and removes what it created. For a change that touches
-something it doesn't exercise, do the same by hand with `tests/headless.sh` (`start`, `run`, `ipc`,
-`stop`), screenshots and real input.
+the compositor's code under open windows, and a crash there loses every one of them. Rehearse on a
+test machine (never the user's daily machine), from source checkouts of the build the live session
+runs and the build you want to load. The rehearsal steps are in the Development section of the
+README (https://github.com/clickety-clacks/scottland#development).
 
 Only then reload the live session, and only with the user's go-ahead. Afterwards check
 `~/.local/state/scottland/wayfire.log` for errors.
