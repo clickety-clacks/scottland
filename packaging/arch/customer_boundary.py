@@ -1043,7 +1043,7 @@ class ReferenceCheck:
                 matches = list(RECORD.finditer(line))
                 for match in matches:
                     check(match[0], number, file, lambda: unknown("internal record identifier"))
-                for token in re.findall(r"\b[A-Za-z]+\b", line):
+                for token in re.findall(r"[A-Za-z]+", line):
                     if digest_bytes(token.lower().encode()) in PRIVATE_MACHINE_NAME_DIGESTS:
                         check(token, number, file, lambda: unknown("internal machine name in customer text"))
                 url_line, assigned_url = expansions.get(number - 1, (line, None))

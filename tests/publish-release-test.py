@@ -379,6 +379,8 @@ class PublishReleaseTests(unittest.TestCase):
             ("bare name", f"Bring this guide to {name}.", name, False),
             ("mixed case", f"Bring this guide to {name.title()}.", name.title(), False),
             ("markdown emphasis", f"Open the **{name.upper()}** console.", name.upper(), False),
+            ("digit separator", f"Bring this guide to {name}2.", name, False),
+            ("underscore separator", f"Bring this guide to {name}_backup.", name, False),
             ("substring", f"Review the pre{name} notes.", f"pre{name}", True),
             ("ordinary prose", "Bring this guide to the workshop.", "workshop", True),
         )

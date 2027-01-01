@@ -276,4 +276,4 @@ The existing publisher checks the release body and every attached signed package
 
 Check A resolves a helper's own usage line against a sibling executable with the same name in the archive. For a bare command, the public entry point takes precedence over a private helper with the same name. Check A follows that entry point to the packaged executable and checks native subcommands against its embedded command tables.
 
-Check A flags known internal machine names wherever they appear as whole words in customer text. It compares lowercase words with the shared digest inventory.
+Check A flags known internal machine names in customer text. It compares runs of ASCII letters with the shared digest inventory after lowercasing, so digits and underscores separate tokens.
