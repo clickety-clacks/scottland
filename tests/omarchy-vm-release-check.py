@@ -264,7 +264,8 @@ def execute(args):
                         raw = guest.ssh("cat /home/omarchy/release/result.json", capture_output=True).stdout
                         evidence = json.loads(raw)
                         row.update(evidence)
-                        for name in ('terminal.transcript', 'terminal-invocations.jsonl', 'downloads.jsonl', 'pacman.jsonl'):
+                        for name in ('terminal.transcript', f'{route}.transcript', 'terminal-invocations.jsonl',
+                                     'downloads.jsonl', 'pacman.jsonl'):
                             audit = guest.ssh(f'if test -f /home/omarchy/release/{name}; then cat /home/omarchy/release/{name}; fi', capture_output=True).stdout
                             if audit:
                                 target = out / f'{route}-{name}'

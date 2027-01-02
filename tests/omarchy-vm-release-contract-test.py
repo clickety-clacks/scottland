@@ -187,6 +187,24 @@ elif name == 'ssh':
                         guest.stock_readme_url(manifest, empty)
                     manifest['files']['source/omarchy/install/stock-4.5.sh'] = guest.sha(helper)
 
+    def test_setup_must_accept_the_signed_portal_without_building(self):
+        signed = {'0.8.4.gooarchy.1-2': ('1798000000', 'Gooarchy')}
+        recipe = 'https://raw.githubusercontent.com/clickety-clacks/gooarchy/REV/packaging/arch/xdg-desktop-portal-wlr'
+        accepted = ("Gooarchy's xdg-desktop-portal-wlr (xdg-desktop-portal-wlr-gooarchy "
+                    "0.8.4.gooarchy.1-2) is already installed.\n")
+        evidence = guest.portal_verdict(accepted, '0.8.4.gooarchy.1-2', signed['0.8.4.gooarchy.1-2'],
+                                        '0.8.4.gooarchy.1-2', recipe, signed)
+        self.assertTrue(evidence['accepted_without_build'])
+        # rc9: the route installed -2, setup's recipe pinned -1 and it tried makepkg.
+        rc9 = "Building Gooarchy's xdg-desktop-portal-wlr 0.8.4.gooarchy.1-1 for screen sharing (needs sudo for pacman)...\n"
+        with self.assertRaisesRegex(ValueError, r'shipped .*1-2, 0\.8\.4\.gooarchy\.1-2 is installed.*wants '
+                                                r'0\.8\.4\.gooarchy\.1-1; setup tried to rebuild it'):
+            guest.portal_verdict(rc9, '0.8.4.gooarchy.1-2', signed['0.8.4.gooarchy.1-2'],
+                                 '0.8.4.gooarchy.1-1', recipe, signed)
+        with self.assertRaisesRegex(ValueError, 'not the signed shipped build'):
+            guest.portal_verdict(accepted, '0.8.4.gooarchy.1-2', ('1798000001', 'Unknown Packager'),
+                                 '0.8.4.gooarchy.1-2', recipe, signed)
+
     def test_missing_or_failed_routes_do_not_pass(self):
         self.assertEqual(vm.overall([]), 'incomplete')
         self.assertEqual(vm.overall([{'route': 'github', 'status': 'pass'}]), 'incomplete')

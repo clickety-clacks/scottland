@@ -85,9 +85,9 @@ done
 # provided xdg-desktop-portal-wlr before is replaced in one pacman transaction, and setup says so.
 portal_pkg=xdg-desktop-portal-wlr-gooarchy
 portal_fork=https://github.com/clickety-clacks/xdg-desktop-portal-wlr
-portal_recipe=https://raw.githubusercontent.com/clickety-clacks/gooarchy/09cf174e7fb35a71dd32aeead5c546e23270a354/packaging/arch/xdg-desktop-portal-wlr
+portal_recipe=https://raw.githubusercontent.com/clickety-clacks/gooarchy/b63e1a97c6dacd3bba420f1c99810f48193b304e/packaging/arch/xdg-desktop-portal-wlr
 portal_files=(
-  'PKGBUILD 35c918f845be78be3109ffb58ba82a05b47315d9599dc0863cfa8f06fb109761'
+  'PKGBUILD 041b80fe4a500280ca361132ae9383ea8f7358fcd50044298268e2faa26355c9'
   'wlr-portals.conf 85b84ba8ba69e41295e7f02045c67b547df6eab1b137502b089ddf354f2a04de'
 )
 
