@@ -8,9 +8,11 @@ import pty
 import re
 import select
 import shlex
+import shutil
 import subprocess
 import struct
 import sys
+import tempfile
 import time
 import zlib
 
@@ -315,6 +317,75 @@ scottland-omarchy-setup
     raise ValueError(route)
 
 
+PORTAL = 'xdg-desktop-portal-wlr-gooarchy'
+
+
+def portal_verdict(transcript, installed, local, want, recipe, staged):
+    """Setup must accept the route's signed portal as its pinned version, never rebuild it (O29).
+
+    installed is pacman's version or None; local is (builddate, packager) from pacman's local
+    database; staged maps each signed shipped portal version to its (builddate, packager).
+    """
+    building = "Building Gooarchy's xdg-desktop-portal-wlr" in transcript
+    if building or installed != want:
+        raise ValueError(
+            f'scottland-omarchy-setup did not accept the signed portal: the route shipped {PORTAL} '
+            f'{", ".join(sorted(staged)) or "(none)"}, {installed or "nothing"} is installed, and '
+            f"setup's pinned recipe {recipe} wants {want}"
+            + ('; setup tried to rebuild it' if building else '')
+            + ". Repin portal_recipe in omarchy/bin/scottland-omarchy-setup to the recipe of the "
+              'signed package, or ship the signed package the recipe names')
+    if f"Gooarchy's xdg-desktop-portal-wlr ({PORTAL} {want}) is already installed." not in transcript:
+        raise ValueError(f'scottland-omarchy-setup did not report the signed {PORTAL} {want} as already installed')
+    if staged.get(installed) != local:
+        raise ValueError(f'installed {PORTAL} {installed} is not the signed shipped build')
+    return {'package': PORTAL, 'version': installed, 'pinned_recipe': recipe,
+            'builddate': local[0], 'accepted_without_build': True}
+
+
+def portal_setup(transcript_name, cm, fm, status):
+    """Read the setup run's visible output and the installed portal; fail naming any mismatch."""
+    try:
+        return read_portal_setup(transcript_name, cm, fm)
+    except ValueError as error:
+        raise ValueError(f'{error} (setup route exited {status})' if status else str(error)) from None
+
+
+def read_portal_setup(transcript_name, cm, fm):
+    path = ROOT / (transcript_name + '.transcript')
+    transcript = path.read_bytes().decode(errors='replace') if path.exists() else ''
+    transcript = re.sub(r'\x1b\[[0-9;?]*[A-Za-z]', '', transcript).replace('\r', '')
+    setup = Path('/usr/bin/scottland-omarchy-setup')
+    if not setup.exists():
+        raise ValueError('scottland-omarchy-setup is not installed')
+    recipe = re.search(r'^portal_recipe=(\S+)$', setup.read_text(), re.M)[1]
+    pkgbuild = json.loads((ROOT / 'urls.json').read_text()).get(recipe + '/PKGBUILD')
+    if not pkgbuild:
+        raise ValueError(f"setup's pinned portal recipe {recipe}/PKGBUILD is not a staged fixture URL")
+    # The version setup derives, the way setup derives it.
+    with tempfile.TemporaryDirectory() as work:
+        shutil.copyfile(pkgbuild, Path(work) / 'PKGBUILD')
+        info = subprocess.check_output(['makepkg', '--printsrcinfo'], cwd=work, text=True)
+    want = '-'.join(re.search(rf'^\t{k} = (.+)$', info, re.M)[1] for k in ('pkgver', 'pkgrel'))
+    queried = subprocess.run(['/usr/bin/pacman', '-Q', PORTAL], capture_output=True, text=True).stdout.split()
+    installed = queried[1] if len(queried) == 2 else None
+    local = None
+    if installed:
+        desc = Path(f'/var/lib/pacman/local/{PORTAL}-{installed}/desc').read_text()
+        field = lambda name: re.search(rf'^%{name}%\n(.*)$', desc, re.M)[1]
+        local = (field('BUILDDATE'), field('PACKAGER'))
+    staged = {}
+    for label, manifest in [('candidate', cm), ('fixtures', fm)]:
+        for relative in manifest['files']:
+            archive = ROOT / label / relative
+            if relative.endswith('.pkg.tar.zst') and relative + '.sig' in manifest['files']:
+                info = output(['bsdtar', '-xOf', str(archive), '.PKGINFO'])
+                value = lambda name: re.search(rf'^{name} = (.+)$', info, re.M)[1]
+                if value('pkgname') == PORTAL:
+                    staged[value('pkgver')] = (value('builddate'), value('packager'))
+    return portal_verdict(transcript, installed, local, want, recipe, staged)
+
+
 def verify(cm, baseline, config):
     after = dict(line.split(' ', 1) for line in output(['/usr/bin/pacman', '-Q']).splitlines())
     changes = {name: [version, after.get(name)] for name, version in baseline.items() if after.get(name) != version}
@@ -412,6 +483,7 @@ def main(route):
             while not (ROOT / 'terminal.result.json').exists() and time.monotonic() < deadline:
                 time.sleep(.5)
             terminal = json.loads((ROOT / 'terminal.result.json').read_text())
+            result['portal_setup'] = portal_setup('terminal', cm, fm, terminal['exit_code'])
             if terminal['exit_code']:
                 raise ValueError('visible setup terminal failed')
             result['consent'] = terminal['consent']
@@ -420,6 +492,8 @@ def main(route):
             result['command'] = command
             status, events = consent(['bash', '-ec', command], route)
             result['consent'] = events
+            # Before the exit status: a portal mismatch (rc9) must fail as itself, not as "exited 1".
+            result['portal_setup'] = portal_setup(route, cm, fm, status)
             if status:
                 raise ValueError(f'route command exited {status}')
         if not any(e['simulated_action'] == 'trust-key' for e in result['consent']):
